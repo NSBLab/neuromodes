@@ -429,19 +429,19 @@ class EigenSolver(Solver):
         path : str or pathlib.Path
             Path to the output HDF5 file.
         n_modes : int or None, optional
-            The number of modes to include in the output. If ``None``, all solved
-            modes are included (or omitted if ``solve()`` has not been run).
+            The number of modes to include in the output. If ``None``, all solved modes are
+            included.
         mode : {'w', 'x', 'w-'}, optional
             The mode in which to open the file. Default is ``'x'`` (exclusive creation).
+
+        Raises
+        ------
+        ValueError
+            If ``n_modes`` is negative or greater than the number of solved modes.
         """
         if n_modes is not None and (n_modes < 0 or n_modes > self.n_modes):
-            raise ValueError("n_modes must be a positive integer no greater than the number of "
-                             f"solved modes ({self.n_modes}).")
-        elif n_modes == 0:
-        # TODO
-        # I think MGH says for consistency if 0 is allowed it should save empty arrays, so solve(0)
-        # and __init__() should also set the same.
-            raise NotImplementedError("Saving 0 modes is not yet implemented.")
+            raise ValueError("n_modes must be an integer in the range [0, self.n_modes = "
+                             f"{self.n_modes}], or None to save all modes.")
 
         with h5py.File(path, mode) as f:
             f.create_dataset('geometry/vertices', data=self.geometry.v)
@@ -451,7 +451,7 @@ class EigenSolver(Solver):
             if self.hetero is not None:
                 f.create_dataset('hetero', data=self.hetero)
 
-            if self._n_modes is not None:
+            if self._n_modes is not None and n_modes != 0:
                 f.create_dataset('emodes', data=self.emodes[:, :n_modes])
                 f.create_dataset('evals', data=self.evals[:n_modes])
                 f.attrs['n_modes'] = self.n_modes if n_modes is None else n_modes
@@ -486,7 +486,17 @@ class EigenSolver(Solver):
         -------
         EigenSolver
             The ``EigenSolver`` instance.
+
+        Raises
+        ------
+        ValueError
+            If ``n_modes`` is negative.
+        ValueError
+            If ``n_modes`` is greater than the number of saved modes in the file.
         """
+        if n_modes is not None and n_modes < 0:
+            raise ValueError("n_modes must be a non-negative integer or None to load all modes.")
+
         with h5py.File(path, "r") as f:
             geometry = {
                 "vertices": _read_nparray_from_h5(f, "geometry/vertices"),
@@ -499,11 +509,11 @@ class EigenSolver(Solver):
             use_cholmod = bool(f.attrs['use_cholmod'])
             n_verts = cast(int, f.attrs['n_verts'])
 
-            if "n_modes" in f.attrs and "emodes" in f:
+            if "n_modes" in f.attrs and "emodes" in f and (n_modes is None or n_modes != 0):
                 emodes = _read_nparray_from_h5(f, "emodes", (slice(None), slice(None, n_modes)))
                 evals = _read_nparray_from_h5(f, "evals", slice(None, n_modes))
                 n_modes = emodes.shape[1]
-            elif n_modes is None:
+            elif n_modes in (None, 0):
                 emodes = None
                 evals = None
                 n_modes = None

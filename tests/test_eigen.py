@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 from lapy.shapedna import normalize_ev
@@ -229,13 +230,28 @@ def test_reading_writing_h5_all_modes(solver, tmp_path):
 def test_reading_writing_h5_zero_modes(solver, tmp_path):
     h5_path = tmp_path / "solver_zero.h5"
 
-    with pytest.raises(NotImplementedError, match="Saving 0 modes is not yet implemented."):
-        solver.write_h5(h5_path, n_modes=0)
+    solver.write_h5(h5_path, n_modes=0)
+
+    # No modes should be saved
+    with h5py.File(h5_path, 'r') as f:
+        assert 'mass' in f, "HDF5 file should contain 'mass' dataset."
+        assert 'emodes' not in f, "HDF5 file should not contain 'emodes' dataset when n_modes=0."
+        assert 'evals' not in f, "HDF5 file should not contain 'evals' dataset when n_modes=0."
+        assert 'n_modes' not in f.attrs, \
+            "HDF5 file should not have 'n_modes' attribute when n_modes=0."
+
+    # Reading back should yield a solver with no modes
+    solver = EigenSolver.read_h5(h5_path, n_modes=0)
+    assert solver._emodes is None, "Expected no modes read from HDF5."
+    assert solver._evals is None, "Expected no eigenvalues read from HDF5."
+    assert solver._n_modes is None, \
+        "Expected n_modes to be None for solver read from HDF5 with n_modes=0."
+
 
 def test_reading_writing_h5_more_modes(solver, tmp_path):
     h5_path = tmp_path / "solver_more.h5"
 
-    with pytest.raises(ValueError, match=r"number of solved modes \(16\)"):
+    with pytest.raises(ValueError, match=r"in the range \[0, self.n_modes = 16\], or None"):
         solver.write_h5(h5_path, n_modes=solver.n_modes + 1)
 
 @pytest.mark.parametrize("n_modes", [0, 1])
@@ -249,7 +265,7 @@ def test_reading_writing_h5_unsolved_modes(surf_medmask, n_modes, tmp_path):
     s.write_h5(h5_path)
 
     with pytest.raises(ValueError, match="No modes were saved, but n_modes"):
-        EigenSolver.read_h5(h5_path, n_modes=n_modes)
+        EigenSolver.read_h5(h5_path, n_modes=1)
 
     s2 = EigenSolver.read_h5(h5_path)
     assert s2._emodes is None, "Expected no modes read from HDF5."
