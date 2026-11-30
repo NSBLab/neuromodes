@@ -113,6 +113,7 @@ class EigenSolver(Solver):
         self._emodes = None
         self._evals = None
         self._n_modes = None
+        self._solve_config = None
 
     @property
     def lump(self) -> bool:
@@ -262,6 +263,7 @@ class EigenSolver(Solver):
             self._emodes = None
             self._evals = None
             self._n_modes = None
+            self._solve_config = None
             if hetero is not None:
                 hetero = np.asarray_chkfinite(hetero)
                 if hetero.shape != (self.n_verts,):
@@ -273,6 +275,7 @@ class EigenSolver(Solver):
             self._emodes = None
             self._evals = None
             self._n_modes = None
+            self._solve_config = None
             self._lump = lump
 
         # Compute LBO as mass and stiffness matrices
@@ -316,7 +319,7 @@ class EigenSolver(Solver):
         set_emode1: bool = True,
         align_emodes: bool = True,
         sigma: float = -0.01, # EASIEST way is to hard-code this to LaPy default (2026/03)
-        seed: int | Generator | None = 0, 
+        seed: int | Generator | None = None, 
         v0: NDArray[np.floating] | None = None
     ) -> EigenSolver:
         """
@@ -410,6 +413,16 @@ class EigenSolver(Solver):
         self._n_modes = n_modes  # Nicety
         self._evals = evals
         self._emodes = emodes
+        self._solve_config = {
+            "set_emode1": set_emode1,
+            "align_emodes": align_emodes,
+            "sigma": sigma,
+            "_is_seed_generator": isinstance(seed, np.random.Generator),
+        }
+        if isinstance(seed, (int, np.integer)):
+            self._solve_config["seed"] = int(seed)
+        if v0 is not None:
+            self._solve_config["v0"] = v0.copy()
         return self
 
     # TODO P5 users can add their own attrs kwargs and dataset kwargs?
@@ -455,6 +468,24 @@ class EigenSolver(Solver):
                 f.create_dataset('emodes', data=self.emodes[:, :n_modes])
                 f.create_dataset('evals', data=self.evals[:n_modes])
                 f.attrs['n_modes'] = self.n_modes if n_modes is None else n_modes
+
+            if self._solve_config is not None:
+                if self._solve_config["_is_seed_generator"]:
+                    # Saving and reading a Generator is not straightforward
+                    # TODO: consider using the generator to reconstruct v0, then save that instead
+                    warn(
+                        "The last solve() call used a numpy.random.Generator as the seed. This "
+                        "will not be saved in the HDF5 file. Consider using an integer seed "
+                        "instead (or setting v0).",
+                        UserWarning
+                        )
+
+                config = f.create_group("solve_config")
+                for key in ("set_emode1", "align_emodes", "sigma", "seed"):
+                    if key in self._solve_config:
+                        config.attrs[key] = self._solve_config[key]
+                if "v0" in self._solve_config:
+                    config.create_dataset("v0", data=self._solve_config["v0"])
 
             _write_csc_to_h5(f, "mass", self.mass)
             _write_csc_to_h5(f, "stiffness", self.stiffness)
@@ -509,6 +540,19 @@ class EigenSolver(Solver):
             use_cholmod = bool(f.attrs['use_cholmod'])
             n_verts = cast(int, f.attrs['n_verts'])
 
+            if "solve_config" in f:
+                config_attrs = f["solve_config"].attrs
+                solve_config = {"_is_seed_generator": False}
+                solve_config["set_emode1"] = bool(config_attrs["set_emode1"])
+                solve_config["align_emodes"] = bool(config_attrs["align_emodes"])
+                solve_config["sigma"] = float(config_attrs["sigma"])
+                if "seed" in config_attrs:
+                    solve_config["seed"] = int(config_attrs["seed"])
+                if "v0" in f["solve_config"]:
+                    solve_config["v0"] = _read_nparray_from_h5(f, "solve_config/v0")
+            else:
+                solve_config = None
+
             if "n_modes" in f.attrs and "emodes" in f and (n_modes is None or n_modes != 0):
                 emodes = _read_nparray_from_h5(f, "emodes", (slice(None), slice(None, n_modes)))
                 evals = _read_nparray_from_h5(f, "evals", slice(None, n_modes))
@@ -530,6 +574,7 @@ class EigenSolver(Solver):
         # manually set other things
         solver.mask = mask
         solver.n_verts = n_verts
+        solver.use_cholmod = use_cholmod
         solver._n_modes = n_modes
         solver._mass = mass
         solver._stiffness = stiffness
@@ -537,7 +582,7 @@ class EigenSolver(Solver):
         solver._hetero = hetero
         solver._emodes = emodes
         solver._evals = evals
-        solver.use_cholmod = use_cholmod
+        solver._solve_config = solve_config
         return solver
         
     # 1. mode_counts is None or int -> Single Array 

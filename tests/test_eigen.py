@@ -227,6 +227,14 @@ def test_reading_writing_h5_all_modes(solver, tmp_path):
         assert np.allclose(getattr(solver2, sparse).toarray(), getattr(solver, sparse).toarray()), \
             f"Sparse dataset '{sparse}' read from HDF5 does not match."
 
+    # check solver config while we're here
+    for key in solver._solve_config:
+        if key == "v0":
+            np.testing.assert_array_equal(solver2._solve_config[key], solver._solve_config[key])
+        else:
+            assert solver2._solve_config[key] == solver._solve_config[key], \
+                f"Solver config '{key}' read from HDF5 does not match."
+
 def test_reading_writing_h5_zero_modes(solver, tmp_path):
     h5_path = tmp_path / "solver_zero.h5"
 
@@ -312,6 +320,29 @@ def test_reading_writing_h5_some_modes(solver, tmp_path):
 
     solver4 = EigenSolver.read_h5(h5_path, n_modes=halfn)
     np.testing.assert_allclose(solver4.emodes, solver.emodes[:, :halfn], err_msg=error_msg)
+
+def test_reading_writing_h5_solve_config(solver, tmp_path):
+    h5_path = tmp_path / "solver_seed.h5"
+    sigma = 1
+    seed = 2400
+    v0 = np.random.default_rng(seed).standard_normal(size=solver.n_verts)
+    set_emode1 = False
+    align_emodes = False
+
+    solver.solve(2, sigma=sigma, seed=seed, v0=v0, set_emode1=set_emode1, align_emodes=align_emodes)
+    solver.write_h5(h5_path)
+    solver.solve(16, seed=0)
+
+    solver2 = EigenSolver.read_h5(h5_path)
+    assert solver2._solve_config["sigma"] == sigma, \
+        "Sigma value read from HDF5 does not match the saved value."
+    assert solver2._solve_config["seed"] == seed, \
+        "Seed value read from HDF5 does not match the saved value."
+    np.testing.assert_allclose(solver2._solve_config["v0"], v0, err_msg="v0 values do not match.")
+    assert solver2._solve_config["set_emode1"] == set_emode1, \
+        "set_emode1 value read from HDF5 does not match the saved value."
+    assert solver2._solve_config["align_emodes"] == align_emodes, \
+        "align_emodes value read from HDF5 does not match the saved value."
 
 def test_unaligned_modes(solver, surf_medmask):
     emodes = solver.emodes
