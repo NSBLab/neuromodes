@@ -15,7 +15,7 @@ from scipy.stats import special_ortho_group
 from neuromodes.basis import decompose
 from neuromodes.eigen import get_eigengroup_inds
 from neuromodes.stats import meanw, stdw
-from neuromodes.validation import _check_n_verts, _process_mass_matrix, _check_n_modes
+from neuromodes.validation import _check_n_modes, _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray

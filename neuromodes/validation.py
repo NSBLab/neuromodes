@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from warnings import warn
-from collections.abc import Sequence
 
 import numpy as np
-from scipy.sparse import diags, csc_matrix
+from scipy.sparse import csc_matrix, diags
 from scipy.sparse.csgraph import connected_components
 
 if TYPE_CHECKING:
@@ -44,9 +44,9 @@ def _check_n_verts(
     ValueError
         If ``n_verts <= 0``, or if any matrix's ``shape[0]`` fails to match ``n_verts``.
     """
-    if n_verts is not None:
-        if not _is_positive_integer(n_verts):
-            raise ValueError(f"n_verts must be a positive integer; got {n_verts} of type {type(n_verts).__name__}.")
+    if n_verts is not None and not _is_positive_integer(n_verts):
+            raise ValueError(f"n_verts must be a positive integer; got {n_verts} of type "
+                             f"{type(n_verts).__name__}.")
 
     for name, arr in kwargs.items():
         if arr is None:
@@ -82,8 +82,7 @@ def _check_n_modes(
         evals: NDArray | None = None,
         n_modes: int | None = None, # the number of modes you are seeking to get from the emodes/evals
 ) -> int:
-    if emodes is not None and evals is not None:
-        if emodes.shape[1] != evals.shape[0]: # TODO P1 change wording of this error and above (and tests)
+    if emodes is not None and evals is not None and emodes.shape[1] != evals.shape[0]: # TODO P1 change wording of this error and above (and tests)
             raise ValueError(f"emodes ({emodes.shape[1]}) and evals ({evals.shape[0]}) must have shapes that are compatible")
     if n_modes is None:
         if emodes is not None:

@@ -1,11 +1,12 @@
 import numpy as np
 import pytest
 from scipy import sparse
+from scipy.sparse import issparse
 from scipy.spatial.distance import cdist, pdist
 from scipy.stats import zscore
-from scipy.sparse import issparse
 
 from neuromodes.stats import (
+    _pad_dims_right,
     cdistw,
     covw,
     demeanw,
@@ -22,8 +23,8 @@ from neuromodes.stats import (
     varw,
     vecnormw,
     zscorew,
-    _pad_dims_right,
 )
+
 
 class TestGramwShapesAndTypes: 
 

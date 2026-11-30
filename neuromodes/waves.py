@@ -14,9 +14,8 @@ from scipy.integrate import solve_ivp
 from scipy.sparse import linalg
 
 from neuromodes.basis import decompose
-# from neuromodes.eigen import EigenData
-from neuromodes.validation import _check_n_verts, _process_mass_matrix
 from neuromodes.stats import _multiply_nd
+from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -40,7 +39,6 @@ def sim_nft_waves(
     stiffness: csc_matrix | None = None, # only used for FEM
     speed_limits: tuple[float, float] | None = (0, 150),
     hetero: NDArray[np.floating] | None = None,
-    checks: _CheckKind = True,
     seed: int | None = None,
     cache_input: bool = False,
     n_jobs: int = 1, # only used for FEM
@@ -82,8 +80,6 @@ def sim_nft_waves(
         Heterogeneity map of shape ``(n_verts,)``, to be provided when ``emodes`` are heterogeneous.
         This is used only to check wave speeds (see ``speed_limits`` above). If not provided, wave
         speed is assumed to be spatially uniform. Default is ``None``.
-    checks : bool, optional
-        Whether to validate the input arguments. Default is ``True``.
     seed : int, optional
         Random seed for generating external input. Default is ``None``.
     cache_input : bool, optional

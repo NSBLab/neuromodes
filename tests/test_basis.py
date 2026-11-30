@@ -1,13 +1,10 @@
-from functools import partial
-
 import numpy as np
 import pytest
-from scipy.sparse import csc_matrix, eye
 
-from neuromodes.basis import decompose, calc_recon_error, reconstruct, filter_spectrum
+from neuromodes.basis import calc_recon_error, decompose, filter_spectrum, reconstruct
 from neuromodes.eigen import EigenSolver
-from neuromodes.io import fetch_example_map, fetch_example_surf
-from neuromodes.stats import sigmoid_rescale, zscorew, _multiply_nd
+from neuromodes.io import fetch_example_surf
+from neuromodes.stats import _multiply_nd, sigmoid_rescale, zscorew
 
 DATA_SHAPES = [(), (1,), (5,), (5,1), (5,3), (5,3,1), (5,3,2)]
 ATOL = {'project': 1e-7, 'regress': 1e-2}

@@ -7,17 +7,22 @@ each vertex has Voronoi area/volume of 1.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, overload
-from warnings import warn
 
 import numpy as np
-from scipy.sparse import csc_matrix, spmatrix, diags, issparse
-from scipy.spatial.distance import cdist as scipy_cdist, squareform as scipy_squareform
+from scipy.sparse import csc_matrix, issparse
+from scipy.spatial.distance import cdist as scipy_cdist
+from scipy.spatial.distance import squareform as scipy_squareform
 
-# from neuromodes.eigen import EigenData
-from neuromodes.validation import _process_mass_matrix, _process_parcellation_matrix, _process_area_vector, _check_n_verts
+from neuromodes.validation import (
+    _check_n_verts,
+    _process_area_vector,
+    _process_mass_matrix,
+    _process_parcellation_matrix,
+)
 
 if TYPE_CHECKING:
     from typing import Any
+
     from numpy.typing import NDArray
     from scipy.spatial.distance import _MetricCallback, _MetricKind
 

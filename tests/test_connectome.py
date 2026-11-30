@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
 
-from neuromodes.network import compute_gem
 from neuromodes.eigen import EigenSolver
 from neuromodes.io import fetch_example_surf
+from neuromodes.network import compute_gem
+
 
 @pytest.fixture(scope='module')
 def solver():
