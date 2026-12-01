@@ -5,7 +5,7 @@ surfaces.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 from warnings import warn
 
 import numpy as np
@@ -13,31 +13,29 @@ from numpy.typing import NDArray
 from scipy.integrate import solve_ivp
 from scipy.sparse import linalg
 
-from neuromodes.basis import decompose
-from neuromodes.stats import _multiply_nd
-from neuromodes.validation import _check_n_verts, _process_mass_matrix
+from neuromodes.basis import decompose, reconstruct
+from neuromodes.validation import _check_n_modes, _check_n_verts, _process_mass_matrix, _process_mode_ids
 
 if TYPE_CHECKING:
-    from typing import Literal
+    from typing import Literal, Sequence
 
+    from numpy.random import Generator
     from scipy.sparse import csc_matrix
 
     _PDEKind = Literal["fourier", "ode", "fem"]
 
-# TODO P3: add mode_counts
 def sim_nft_waves(
     emodes: NDArray[np.floating] | None,
     evals: NDArray[np.floating] | None,
-    nt: int | None = None,
-    ext_input: NDArray[np.floating] | None = None,
+    ext_input: NDArray[np.floating],
     dt: float = 1e-4,
     r: float = 17.4,
     gamma: float = 116.0,
     method: _PDEKind = "fourier",
     mass: csc_matrix | None = None,
+    mode_counts: int | Sequence[int] | None = None, 
+    mode_ids: Sequence[int] | Sequence[Sequence[int]] | None = None,
     stiffness: csc_matrix | None = None, # only used for FEM
-    seed: int | None = None,
-    cache_input: bool = False,
     n_jobs: int = 1, # only used for FEM
     verbose: int = 0 # only used for FEM
 ) -> NDArray[np.floating]:
@@ -138,13 +136,9 @@ def sim_nft_waves(
     ..  [3] Robinson, P. A., et al. (1997). Propagation and stability of waves of electrical
         activity in the cerebral cortex. Physical Review E. https://doi.org/10.1103/physreve.56.826
     """
-
+    # Check inputs
     n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, ext_input=ext_input)
-    if method not in ['fourier', 'ode', 'fem']:
-        raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
-    if n_verts is None: 
-        raise ValueError("Mass and stiffness matrices must be provided for fem method, "
-                         "or emodes and evals must be provided for fourier/ode methods.")
+    mass = _process_mass_matrix(mass, n_verts)
 
     if r <= 0:
         raise ValueError("Parameter r must be positive.")
@@ -152,44 +146,28 @@ def sim_nft_waves(
         raise ValueError("Parameter gamma must be positive.")
     if dt <= 0:
         raise ValueError("dt must be positive.")
-    if nt is not None and (not isinstance(nt, int) or nt <= 0):
-        raise ValueError("nt must be None or a positive integer.")
-
-    if ext_input is not None:
-        if nt is not None:
-            warn("nt is ignored when ext_input is provided.")
-        if seed is not None:
-            warn("seed is ignored when ext_input is provided.")
-        if cache_input:
-            warn("cache_input is ignored when ext_input is provided.")
-        if np.isnan(ext_input).any():
-            raise ValueError("ext_input contains NaN values, which are not allowed.")
-        nt = ext_input.shape[1]
-    elif nt is not None:
-        if cache_input and seed is not None:
-            from neuromodes.io import _cache_output
-            noise_func = _cache_output(_gen_noise)
-        else:
-            if cache_input and seed is None:
-                warn("cache_input is ignored when seed is None.")
-            noise_func = _gen_noise
-        ext_input = np.asarray(noise_func(n_verts, nt, seed=seed))
-    else: # not the nicest, but it makes pyright the happiest
-        raise ValueError("Either nt or ext_input must be provided.")
     
     if method == 'fem':
-        if mass is None or stiffness is None: # TODO P5 use _create_mass_matrix to make it optional
+        if stiffness is None:
             raise ValueError(f"Mass and stiffness matrices must be provided for {method} method.")
+        # Main for FEM
         return _model_wave_fem(ext_input, dt=dt, r=r, gamma=gamma, mass=mass, stiffness=stiffness,
                                n_jobs=n_jobs, verbose=verbose)
     
     elif method in ['fourier', 'ode']:
         if emodes is None or evals is None:
             raise ValueError(f"emodes and evals must be provided for {method} method.")
-        input_coeffs = decompose(ext_input, emodes, mass=mass)
+        n_modes =_check_n_modes(emodes=emodes, evals=evals)
+        mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
+        if not squeeze_output:
+            raise NotImplementedError("Multiple mode_counts/mode_ids are not supported for wave simulation.")
+        mode_ids = mode_ids[0]
+
+        # Main for Fourier or ODE
+        input_coeffs = decompose(ext_input, emodes, mass=mass, mode_ids=mode_ids)
         _model_wave = _model_wave_fourier if method == 'fourier' else _model_wave_ode
         activity_coeffs = _model_wave(input_coeffs, dt, r, gamma, evals)
-        return _multiply_nd(emodes, activity_coeffs)
+        return reconstruct(activity_coeffs, emodes, mode_ids=mode_ids)
     
     else: 
         raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
@@ -204,6 +182,8 @@ def balloon_model(
     emodes: NDArray[np.floating],
     method: _PDEKind = "fourier",
     mass: csc_matrix | None = None,
+    mode_counts: int | Sequence[int] | None = None,
+    mode_ids: Sequence[int] | Sequence[Sequence[int]] | None = None,
     **params
 ) -> NDArray[np.floating]:
     """
@@ -249,11 +229,16 @@ def balloon_model(
     ..  [2] Stephan, K. E., et al. (2007). Comparing hemodynamic models with DCM. NeuroImage.
         https://doi.org/10.1016/j.neuroimage.2007.07.040
     """
-    mass = _process_mass_matrix(mass, emodes.shape[0])
-    _check_n_verts(emodes=emodes, activity=activity, mass=mass)
+    # Check inputs
+    n_verts = _check_n_verts(emodes=emodes, activity=activity)
+    mass = _process_mass_matrix(mass, n_verts)
 
-    if np.isnan(activity).any():
-        raise ValueError("activity contains NaN values, which are not allowed.")
+    n_modes = _check_n_modes(emodes=emodes)
+    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
+    if not squeeze_output:
+        raise NotImplementedError("Multiple mode_counts/mode_ids are not supported for balloon model simulation.")
+    mode_ids = mode_ids[0]
+
     if dt <= 0:
         raise ValueError("dt must be positive.")
     if method not in ['fourier', 'ode']:
@@ -262,20 +247,16 @@ def balloon_model(
         if not isinstance(param_value, (int, float)) or param_value <= 0:
             raise ValueError(f"Parameter '{param_name}' must be a positive number.")
 
-    # Eigendecompose activity to get modal coefficients over time
-    activity_coeffs = decompose(activity, emodes, mass=mass)
-
-    # Apply model to each mode's activity timeseries
+    # Main
+    activity_coeffs = decompose(activity, emodes, mass=mass, mode_ids=mode_ids)
     _model_balloon = _model_balloon_fourier if method == 'fourier' else _model_balloon_ode
     bold_coeffs = _model_balloon(activity_coeffs, dt, **params)
-
-    # Transform timeseries from modal coefficients back to vertex space
-    return _multiply_nd(emodes, bold_coeffs)
+    return reconstruct(bold_coeffs, emodes, mode_ids=mode_ids)
 
 def _gen_noise(
     n_verts: int,
     nt: int,
-    seed: int | None
+    seed: int | Generator | None = None
 ) -> NDArray[np.floating]:
     """
     Generate reproducible white noise of shape ``(n_verts, nt)`` for a given ``seed``, derived from
@@ -288,8 +269,8 @@ def _gen_noise(
         Number of vertices (rows) in the output noise array.
     nt : int
         Number of time points (columns) in the output noise array.
-    seed : int
-        Random seed for reproducibility.
+    seed : int | Generator | None
+        Random seed or generator for reproducibility.
 
     Returns
     -------
@@ -698,7 +679,9 @@ def _solve_fem_freq(
 def _analytical_fc(
     emodes: NDArray[np.floating],
     evals: NDArray[np.floating],
-    r: float
+    r: float, 
+    mode_counts: int | Sequence[int] | None = None,
+    mode_ids: Sequence[int] | Sequence[Sequence[int]] | None = None
 ) -> NDArray[np.floating]:
     """
     Calculate the analytical FC for the wave model under white noise input.
@@ -717,8 +700,14 @@ def _analytical_fc(
     np.ndarray
         Analytical FC matrix of shape ``(n_verts, n_verts)``.
     """
-    # ved = EigenData(emodes=emodes, evals=evals, checks=False)
-    # emodes, evals = ved.emodes, ved.evals
+    n_modes = _check_n_modes(emodes=emodes, evals=evals)
+    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
+    if not squeeze_output:
+        raise NotImplementedError("Multiple mode_counts/mode_ids are not supported for analytical FC.")
+    mode_ids = mode_ids[0]
+
+    emodes = emodes[:, mode_ids]
+    evals = evals[mode_ids]
     mode_vars = 1.0 / (1 + r**2 * evals)
     cov = emodes @ (mode_vars[:, np.newaxis] * emodes.T)
     diag = np.sqrt(np.diag(cov))

@@ -534,6 +534,7 @@ class EigenSolver(Solver):
     
     def sim_nft_waves(
         self,
+        ext_input: NDArray[np.floating],
         **kwargs
     ) -> NDArray[np.floating]:
         """
@@ -544,6 +545,7 @@ class EigenSolver(Solver):
         from neuromodes.waves import sim_nft_waves as _sim_nft_waves
 
         return _sim_nft_waves(
+            ext_input=ext_input,
             emodes=self.emodes,
             evals=self.evals,
             mass=self.mass,
