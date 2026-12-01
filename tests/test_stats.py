@@ -1,11 +1,12 @@
 import numpy as np
 import pytest
 from scipy import sparse
+from scipy.sparse import issparse
 from scipy.spatial.distance import cdist, pdist
 from scipy.stats import zscore
-from scipy.sparse import issparse
 
 from neuromodes.stats import (
+    _pad_dims_right,
     cdistw,
     covw,
     demeanw,
@@ -17,13 +18,12 @@ from neuromodes.stats import (
     pdistw,
     sigmoid_rescale,
     solvew,
-    ssqw,
     stdw,
     varw,
     vecnormw,
     zscorew,
-    _pad_dims_right,
 )
+
 
 class TestGramwShapesAndTypes: 
 
@@ -38,21 +38,20 @@ class TestGramwShapesAndTypes:
     @pytest.mark.parametrize("sparse_m", [True, False])
     def test_nd_nd(self, dims_x, dims_y, sparse_x, sparse_y, sparse_m):
         A = 10
-        x = np.random.rand(A, *dims_x)
-        y = np.random.rand(A, *dims_y)
-        mass = np.random.rand(A, A)
+        rng = np.random.default_rng() # no seed as test is not statistical / should always pass
+        x = rng.random(size=(A, *dims_x))
+        y = rng.random(size=(A, *dims_y))
+        mass = rng.random(size=(A, A))
 
         if sparse_x:
-            if x.ndim == 2: 
-                x = sparse.csc_matrix(x)
-            else: 
+            if x.ndim != 2:
                 return
+            x = sparse.csc_matrix(x)
 
         if sparse_y:
-            if y.ndim == 2: 
-                y = sparse.csc_matrix(y)
-            else: 
+            if y.ndim != 2:
                 return
+            y = sparse.csc_matrix(y)
 
         if sparse_m:
             mass = sparse.csc_matrix(mass)
@@ -60,7 +59,7 @@ class TestGramwShapesAndTypes:
         gram = gramw(x, y, mass=mass)
         gram_values = gram.toarray() if issparse(gram) else gram
         assert gram.ndim == len(dims_x) + len(dims_y)
-        assert gram.shape[0:len(dims_x)] == dims_x
+        assert gram.shape[:len(dims_x)] == dims_x
         assert gram.shape[len(dims_x):] == dims_y
 
         expected = self._manual_mutiply(x, y, mass)
@@ -116,21 +115,20 @@ class TestDotwShapesAndTypes:
     def test_nd_nd(self, dims_x, dims_y, sparse_x, sparse_y, sparse_m, keepdims):
         A = 10
 
-        x = np.random.rand(A, *dims_x)
-        y = np.random.rand(A, *dims_y)
-        mass = np.random.rand(A, A)
+        rng = np.random.default_rng()
+        x = rng.random(size=(A, *dims_x))
+        y = rng.random(size=(A, *dims_y))
+        mass = rng.random(size=(A, A))
 
         if sparse_x:
-            if x.ndim == 2:
-                x = sparse.csc_matrix(x)
-            else:
+            if x.ndim != 2:
                 return
+            x = sparse.csc_matrix(x)
 
         if sparse_y:
-            if y.ndim == 2:
-                y = sparse.csc_matrix(y)
-            else:
+            if y.ndim != 2:
                 return
+            y = sparse.csc_matrix(y)
 
         if sparse_m:
             mass = sparse.csc_matrix(mass)
@@ -167,12 +165,13 @@ def random_2d():
     """Generate random data for testing."""
     n_verts = 100
     n_maps = 3
+    rng = np.random.default_rng()
 
-    X = np.random.rand(n_verts, n_maps)
-    Y = np.random.rand(n_verts, n_maps)
+    X = rng.random(size=(n_verts, n_maps))
+    Y = rng.random(size=(n_verts, n_maps))
 
     eye = sparse.eye(n_verts)  # identity mass for testing
-    lumped = sparse.diags(np.random.rand(n_verts), dtype=np.float64)
+    lumped = sparse.diags(rng.random(size=n_verts), dtype=np.float64)
 
     return X, Y, eye, lumped
 
@@ -199,12 +198,12 @@ class TestEye2D:
                                                "be the same as unweighted dot product."
     def test_ssqw_eye(self, random_2d):
         X, _, eye, noneye = random_2d
-        ssq_w = ssqw(X, mass=eye)
+        ssq_w = dotw(X, mass=eye)
         ssq_u = np.sum(X**2, axis=0)
         assert np.allclose(ssq_w, ssq_u), "Sum of squares with identity mass should be the same " \
                                           "as unweighted sum of squares."
         
-        ssq_wn = ssqw(X, mass=noneye)
+        ssq_wn = dotw(X, mass=noneye)
         assert not np.allclose(ssq_wn, ssq_w), "Sum of squares with non-identity mass should not " \
                                                "be the same as unweighted sum of squares."
         
@@ -358,7 +357,7 @@ class TestEye1D:
     def test_ssqw_1d(self, random_2d):
         X, _, eye, _ = random_2d
         x_1d = X[:, 0]
-        ssq_w = ssqw(x_1d, mass=eye)
+        ssq_w = dotw(x_1d, mass=eye)
         ssq_u = np.sum(x_1d**2)
         assert np.allclose(ssq_w, ssq_u), "Ssqw with 1D input should match sum of squares."
     
@@ -468,7 +467,7 @@ class TestLumped2D:
     @pytest.mark.parametrize('keepdims', [True, False])
     def test_ssqw_noneye(self, random_2d, keepdims):
         X, _, _, noneye = random_2d
-        ssq_w = ssqw(X, mass=noneye, keepdims=keepdims)
+        ssq_w = dotw(X, mass=noneye, keepdims=keepdims)
         ssq_u = np.sum(X * (noneye @ X), axis=0, keepdims=keepdims)
         np.testing.assert_allclose(ssq_w, ssq_u)
 
@@ -517,9 +516,10 @@ class TestLumped2D:
 @pytest.fixture(scope='module')
 def random_3d(): 
     nv = 23
-    X = np.random.rand(nv, 3, 4)  # 3D data
-    Y = np.random.rand(nv, 2, 5)  # 3D data
-    massL = np.random.rand(nv, nv)
+    rng = np.random.default_rng()
+    X = rng.random(size=(nv, 3, 4))  # 3D data
+    Y = rng.random(size=(nv, 2, 5))  # 3D data
+    massL = rng.random(size=(nv, nv))
     mass = massL @ massL.T  # positive semi-definite mass matrix
     return X, Y, mass, massL
 
@@ -541,7 +541,7 @@ class TestConsistent3D:
 
     def test_ssqw_nd(self, random_3d):
         X, _, mass, _ = random_3d
-        ssq_w = ssqw(X, mass=mass)
+        ssq_w = dotw(X, mass=mass)
         expected = np.einsum('ijk,il,ljk->jk', X, mass, X)
         np.testing.assert_allclose(ssq_w, expected)
 
@@ -639,7 +639,8 @@ def test_sigmoid_rescale():
 
 class TestParcellate:
     @pytest.fixture(scope='class')
-    def parcellation(self, random_2d):
+    @classmethod
+    def parcellation(cls, random_2d):
         n_verts = random_2d[0].shape[0]
         parc = np.zeros(n_verts, dtype=int)
         parc[n_verts//3:] = 1

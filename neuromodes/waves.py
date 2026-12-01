@@ -14,16 +14,14 @@ from scipy.integrate import solve_ivp
 from scipy.sparse import linalg
 
 from neuromodes.basis import decompose
-# from neuromodes.eigen import EigenData
-from neuromodes.validation import _check_n_verts, _process_mass_matrix
 from neuromodes.stats import _multiply_nd
+from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from typing import Literal
 
     from scipy.sparse import csc_matrix
 
-    from neuromodes.eigen import _CheckKind
     _PDEKind = Literal["fourier", "ode", "fem"]
 
 # TODO P3: add mode_counts
@@ -40,7 +38,6 @@ def sim_nft_waves(
     stiffness: csc_matrix | None = None, # only used for FEM
     speed_limits: tuple[float, float] | None = (0, 150),
     hetero: NDArray[np.floating] | None = None,
-    checks: _CheckKind = True,
     seed: int | None = None,
     cache_input: bool = False,
     n_jobs: int = 1, # only used for FEM
@@ -82,8 +79,6 @@ def sim_nft_waves(
         Heterogeneity map of shape ``(n_verts,)``, to be provided when ``emodes`` are heterogeneous.
         This is used only to check wave speeds (see ``speed_limits`` above). If not provided, wave
         speed is assumed to be spatially uniform. Default is ``None``.
-    checks : bool, optional
-        Whether to validate the input arguments. Default is ``True``.
     seed : int, optional
         Random seed for generating external input. Default is ``None``.
     cache_input : bool, optional
@@ -224,7 +219,6 @@ def balloon_model(
     emodes: NDArray[np.floating],
     method: _PDEKind = "fourier",
     mass: csc_matrix | None = None,
-    checks: _CheckKind = True,
     **params
 ) -> NDArray[np.floating]:
     """
@@ -246,8 +240,6 @@ def balloon_model(
     mass : array-like, optional
         The mass matrix of shape (n_verts, n_verts) used for the decomposition when method is
         ``'project'``. Default is ``None``.
-    checks : bool, optional
-        Whether to perform checks on the input arrays. Default is ``True``.
     **params
         Optional balloon model parameters to override defaults (e.g., ``rho``, ``k1``). See
         :func:`_model_balloon_fourier` or :func:`_model_balloon_ode` for available parameters.
@@ -272,10 +264,6 @@ def balloon_model(
     ..  [2] Stephan, K. E., et al. (2007). Comparing hemodynamic models with DCM. NeuroImage.
         https://doi.org/10.1016/j.neuroimage.2007.07.040
     """
-    # Format / validate arguments
-    # if checks is not False:
-    #     ved = EigenData(emodes=emodes, mass=mass, data=activity, checks=checks)
-    #     emodes, mass, activity = ved.emodes, ved.mass, ved.data
     mass = _process_mass_matrix(mass, emodes.shape[0])
     _check_n_verts(emodes=emodes, activity=activity, mass=mass)
 
@@ -290,7 +278,7 @@ def balloon_model(
             raise ValueError(f"Parameter '{param_name}' must be a positive number.")
 
     # Eigendecompose activity to get modal coefficients over time
-    activity_coeffs = decompose(activity, emodes, mass=mass, checks=False)
+    activity_coeffs = decompose(activity, emodes, mass=mass)
 
     # Apply model to each mode's activity timeseries
     _model_balloon = _model_balloon_fourier if method == 'fourier' else _model_balloon_ode

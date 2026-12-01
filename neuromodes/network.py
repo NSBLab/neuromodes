@@ -10,13 +10,17 @@ from warnings import warn
 import numpy as np
 
 from neuromodes.stats import _dot_nd, _multiply_nd
-from neuromodes.validation import _process_mass_matrix, _check_n_verts, _check_n_modes, _process_mode_ids
+from neuromodes.validation import (
+    _check_n_modes,
+    _check_n_verts,
+    _process_mass_matrix,
+    _process_mode_ids,
+)
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy.sparse import csc_matrix
 
-    from neuromodes.eigen import _CheckKind
     from neuromodes.validation import ModeCountInput, ModeIdInput
 
 def compute_gem(
@@ -26,8 +30,7 @@ def compute_gem(
     mass: csc_matrix | None = None,
     mode_counts: ModeCountInput | None = None,
     mode_ids: ModeIdInput | None = None,
-    weighted_pinv: bool = True,
-    checks: _CheckKind = 'shape'
+    weighted_pinv: bool = True
 ) -> NDArray[np.floating]:
     """
     Generate a model structural connectome using the Geometric Eigenmode Model [1]_.
@@ -44,9 +47,6 @@ def compute_gem(
     k : int, optional # TODO P1 fix this to be mode_counts
         Number of eigenmodes to use. Default is ``None``. To use the optimal results as derived in 
         [1]_, set ``mode_counts=108``.
-    checks : bool, optional
-        Whether to validate types and shapes of ``emodes`` and ``evals`` before computation. Default
-        is ``True``.
 
     Returns
     -------

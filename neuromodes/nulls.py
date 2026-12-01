@@ -15,14 +15,13 @@ from scipy.stats import special_ortho_group
 from neuromodes.basis import decompose, reconstruct
 from neuromodes.eigen import get_eigengroup_inds
 from neuromodes.stats import _multiply_nd
-from neuromodes.validation import _check_n_verts, _process_mass_matrix, _check_n_modes
+from neuromodes.validation import _check_n_modes, _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy.sparse import csc_matrix
 
     from neuromodes.basis import _DecompositionKind
-    from neuromodes.eigen import _CheckKind
 
 def eigenstrap(
     data: NDArray[np.floating],
@@ -36,8 +35,7 @@ def eigenstrap(
     rotation_method: str = 'qr',
     decomp_method: _DecompositionKind = 'project',
     mass: csc_matrix | None = None,
-    seed: int | NDArray | None = None,
-    checks: _CheckKind = True,
+    seed: int | NDArray | None = None
 ) -> NDArray[np.floating]:
     """
     Generate spatial null maps via eigenstrapping [1]_.
@@ -94,9 +92,6 @@ def eigenstrap(
         directly as the seed for each null. Otherwise, if a single integer is provided, it is used
         to generate a master seed that is then used to generate a different seed for each null. If
         ``None``, the global state is used. Default is ``None``.
-    checks : bool, optional
-        Whether to verify types, shapes, and orthonormality of ``emodes`` and ``mass`` before
-        decomposition. Default is ``True``.
     
     Returns
     -------

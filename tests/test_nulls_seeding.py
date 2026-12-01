@@ -275,7 +275,6 @@ def test_compared_to_original_seed_outside(nulls_orig):
         evals=solver.evals,
         data=map,
         n_nulls=n_nulls,
-        checks=False,               # skip checks to match original implementation which doesn't have these checks
         mass=csc_matrix(eye(solver.n_verts)),# matches original which doesn't account for vertex areal differences
         residual=None,              # matches original add_res=False and permute=False
         resample="range",           # matches original resample=False
@@ -320,7 +319,6 @@ def test_compared_to_original_seed_inside(nulls_orig):
         evals=solver.evals,
         data=map,
         n_nulls=n_nulls,
-        checks=False,               # skip checks to match original implementation which doesn't have these checks
         mass=csc_matrix(eye(solver.n_verts)), # matches original which doesn't account for vertex areal differences
         seed=seed,                  # matches original seed=seed 
         residual=None,              # matches original add_res=False and permute=False
