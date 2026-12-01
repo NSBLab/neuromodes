@@ -15,8 +15,9 @@ from neuromodes.io import fs_extensions
 from neuromodes.validation import _check_n_verts
 
 if TYPE_CHECKING:
+    from typing import Any, TypeGuard
+
     from numpy.typing import NDArray
-    from typing import TypeGuard, Any, TypeVar
 
 def is_vol(
     geometry: TetMesh | TriaMesh | GiftiImage | str | Path | dict
