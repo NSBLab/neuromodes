@@ -5,7 +5,7 @@ from scipy.sparse import coo_array, csgraph
 
 from neuromodes.io import fetch_example_surf, fetch_example_vol
 from neuromodes.mesh import mask_mesh
-from neuromodes.parcellation import make_parcellation
+from neuromodes.parcellation import _fill_omitted_vertices, make_parcellation
 
 surfaces = [
     (structure, species, res, hemi)
@@ -35,14 +35,14 @@ seed = 0
 
 def _assert_valid_parcellation(geometry, parcellation, n_parcels):
     assert parcellation.shape == (len(geometry.v),)
-    parcellation_valid = parcellation[parcellation >= 1]
+    parcellation_valid = parcellation[parcellation >= 0]
 
     # Check that all requested labels are present
-    assert np.array_equal(np.unique(parcellation_valid), np.arange(1, n_parcels + 1))
+    assert np.array_equal(np.unique(parcellation_valid), np.arange(n_parcels))
 
     # Check that each parcel is a single connected component
     adjacency = geometry.adj_sym.tocsr()
-    for label in range(1, n_parcels + 1):
+    for label in range(n_parcels):
         selected = parcellation == label
         assert csgraph.connected_components(
             adjacency[selected][:, selected], directed=False
@@ -110,11 +110,12 @@ def test_make_parcellation_max_parcels():
         v=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
         t=np.array([[0, 1, 2]]),
     )
-    with pytest.raises(RuntimeError, match="reached 2 parcels"):
-        make_parcellation(geometry, 3)
+    with pytest.warns(UserWarning, match=r"count \(3\) due to scale of mesh. Requests beyond 2"):
+        parcellations = make_parcellation(geometry, [2,3], seed=seed, repair=None)
 
-    parcellation = make_parcellation(geometry, 2, seed=seed, repair=None)
-    _assert_valid_parcellation(geometry, parcellation, 2)
+    # 2 parcels should work fine, but 3 should be entirely omitted
+    _assert_valid_parcellation(geometry, parcellations[:, 0], 2)
+    assert np.all(parcellations[:, 1] == -1)
 
 def test_make_parcellation_n_parcels_overload():
     geometry = TriaMesh(
@@ -124,10 +125,18 @@ def test_make_parcellation_n_parcels_overload():
     with pytest.raises(ValueError, match=r"in the range \[1, n_verts = 3\]"):
         make_parcellation(geometry, 4)
 
+def test_make_parcellation_n_parcels_decimal():
+    geometry = TriaMesh(
+        v=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
+        t=np.array([[0, 1, 2]]),
+    )
+    with pytest.raises(TypeError, match=r"n_parcels must be an integer or a sequence of integers"):
+        make_parcellation(geometry, 2.400)
+
 def test_make_parcellation_one_parcel():
     geometry, _ = fetch_example_surf(res="4k")
     parcellation = make_parcellation(geometry, 1, seed=seed, repair=None)
-    assert np.array_equal(parcellation, np.ones(len(geometry.v), dtype=int))
+    assert np.array_equal(parcellation, np.zeros(len(geometry.v), dtype=int))
 
 @pytest.mark.parametrize("n_parcels", [[1], [2], [1, 1], [2, 2], [2, 1, 2], [1, 2, 3], [1, 1, 2, 2]])
 def test_make_parcellation_list_requests(n_parcels):
@@ -205,7 +214,70 @@ def test_make_parcellation_repair():
     assert not np.any(parcellation_repaired == -1)
     assert _ari(parcellation[~unassigned], parcellation_repaired[~unassigned]) == 1.0
 
+def test_fill_omitted_vertices():
+    geometry = TriaMesh(
+        v=np.array([[0, 0, 0], [1, 0, 0], [0, 2, 0], [-3, 0, 0], [0, -4, 0]]),
+        t=np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]]),
+    )
+
+    parcellations = np.array([[-1, -1], [1, -1], [0, 1], [0, 0], [0, 0]])
+    repaired = _fill_omitted_vertices(geometry, parcellations)
+
+    assert repaired[0, 0] == 1 # vertex 0's closest label is vertex 1
+    assert repaired[0, 1] == 1 # vertex 0's closest label is vertex 2
+    assert repaired[1, 1] == 1 # vertex 1's closest label is vertex 2
+
+def test_fill_omitted_vertices_dist_tie():
+    geometry = TriaMesh(
+        v=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+        t=np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3]]), 
+    )
+
+    parcellations = np.array([[-1], [1], [1], [0]])
+    repaired = _fill_omitted_vertices(geometry, parcellations)
+
+    # vertex 0 is equidistant from vertices 1-3, so assign most common label
+    assert repaired[0, 0] == 1
+
+def test_fill_omitted_vertices_dist_freq_tie():
+    geometry = TriaMesh(
+        v=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 0]]),
+        t=np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3], [0, 3, 4]]), 
+    )
+
+    parcellations = np.array([[-1], [1], [1], [0], [0]])
+    repaired = _fill_omitted_vertices(geometry, parcellations)
+
+    # vertex 0 is equidistant from vertices 1-4, and each label occurs twice, so assign lowest label
+    assert repaired[0, 0] == 0
+
+def test_fill_omitted_vertices_no_labelled_neighbours():
+    geometry = TriaMesh(
+        v=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0]]),
+        t=np.array([[0, 1, 2], [0, 2, 3]]), 
+    )
+
+    parcellations = np.array([[-1], [-1], [-1], [0]])
+    with pytest.raises(
+        RuntimeError,
+        match="cannot repair an unresolved vertex with no labelled neighbour"
+        ):
+        _fill_omitted_vertices(geometry, parcellations)
+
+def test_fill_omitted_vertices_no_omissions():
+    geometry = TriaMesh(
+        v=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
+        t=np.array([[0, 1, 2]]),
+    )
+
+    parcellations = np.array([[0], [1], [1]])
+    repaired = _fill_omitted_vertices(geometry, parcellations)
+    assert np.array_equal(repaired, parcellations)
+
 def test_make_parcellation_repair_invalid():
     surf, _ = fetch_example_surf(res="4k")
-    with pytest.raises(ValueError, match="repair must be"):
-        make_parcellation(surf, 2, repair="invalid")
+    with pytest.raises(
+        TypeError,
+        match="repair must be None or 'nearest', got 'puzzle-pipes.com'"
+        ):
+        make_parcellation(surf, 2, repair="puzzle-pipes.com")
