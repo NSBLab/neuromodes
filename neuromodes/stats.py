@@ -134,7 +134,6 @@ def _dot_diagonal_nd(
     np.ndarray
         The result of the dot product.
     """
-    
     if isinstance(a, np.ndarray) and isinstance(b, np.ndarray):
         out = np.einsum('v...,v...->...', 
                         _pad_dims_right(a, max(a.ndim, b.ndim)), 
@@ -237,20 +236,15 @@ def gramw(
         The Gram matrix of shape ``(n_maps, n_maps_b)`` if ``data_b`` is provided, or
         ``(n_maps, n_maps)`` if not.
     """
-    # ved = EigenData(data=(data_a, data_b), mass=mass)
-    # a, b = ved.data
-    # mass = _create_mass_matrix(ved.mass, a.shape[0])
-
     a, b = data_a, data_b
     b = a if b is None else b
     mb = b if mass is None else _multiply_nd(mass, b)
-    amb = _dot_nd(a, mb)
-    return amb
+    return _dot_nd(a, mb)
 
 def dotw(
     data_a: csc_matrix | NDArray[np.floating],
     data_b: csc_matrix | NDArray[np.floating],
-    mass: csc_matrix | NDArray[np.floating] | None = None,
+    mass: csc_matrix | NDArray[np.floating] | None,
     keepdims: bool = False
 ) -> NDArray[np.floating]:
     """Calculate the elementwise weighted dot product between spatial maps across axis 0.
@@ -275,16 +269,9 @@ def dotw(
     NDArray
         The weighted inner product array broadcasted over trailing dimensions.
     """
-    # ved = EigenData(data=(data_a, data_b), mass=mass)
-    # a, b = ved.data
-    # mass = _create_mass_matrix(ved.mass, a.shape[0])
-
-    # 1. Apply mass operator to b: M @ b  (shape: (n_verts, ...))
     a, b = data_a, data_b
     mb = b if mass is None else _multiply_nd(mass, b)
-    amb = _dot_diagonal_nd(a, mb, keepdims=keepdims)
-    return amb
-
+    return _dot_diagonal_nd(a, mb, keepdims=keepdims)
 
 def ssqw(
     data: NDArray[np.floating],
@@ -336,12 +323,9 @@ def meanw(
         The area-weighted mean of shape ``(n_maps,)`` if ``keepdims=False``, or ``(1, n_maps)`` if
         ``keepdims=True``.
     """
-    # ved = EigenData(data=data, mass=mass)
-    # data, mass = ved.data, ved.mass
     data = np.asarray(data)
     areas = _process_area_vector(mass, data.shape[0], keepdims=keepdims)
-    num = _dot_nd(areas, data)
-    return num / areas.sum() # np.float
+    return _dot_nd(areas, data) / areas.sum() # np.float
 
 def demeanw(
     data: NDArray[np.floating],
@@ -596,35 +580,31 @@ def cdistw(
     np.ndarray
         The mass-weighted distance matrix of shape ``(n_maps_a, n_maps_b)``.
     """
-    # a lot of redundancy, especially for correlation. TODO: consider adding `checks`, and `checks='mass'` to EigenData
-    # ved = EigenData(data=(data_a, data_b), mass=mass)
-    # a, b = ved.data
-    # mass = ved.mass
-
     a, b = np.asarray(data_a), np.asarray(data_b)
     target_ndim = (a.ndim - 1) + (b.ndim - 1)
 
-    if metric == 'sqeuclidean':
-        ssqwa = _pad_dims_right(ssqw(a, mass), target_ndim)
-        ssqwb = ssqw(b, mass)
-        gramd = gramw(a, b, mass=mass)
-        D = ssqwa + ssqwb - 2 * gramd
-        
-    elif metric == 'euclidean':
-        D = np.sqrt(cdistw(a, b, mass, 'sqeuclidean'))
-        
-    elif metric == 'cosine':
-        Num = gramw(a, b, mass=mass)
-        DenX = _pad_dims_right(vecnormw(a, mass, 2), target_ndim)
-        DenY = vecnormw(b, mass, 2)
-        D = 1 - Num / (DenX * DenY)
-        
-    elif metric == 'correlation':
-        D = cdistw(demeanw(a, mass), demeanw(b, mass), mass, 'cosine')
-        
-    else:
-        areas = _process_area_vector(mass, a.shape[0])
-        D = scipy_cdist(a, b, metric=metric, w=areas)
+    match metric:
+        case 'sqeuclidean':
+            ssqwa = _pad_dims_right(ssqw(a, mass), target_ndim)
+            ssqwb = ssqw(b, mass)
+            gramd = gramw(a, b, mass=mass)
+            D = ssqwa + ssqwb - 2 * gramd
+
+        case 'euclidean':
+            D = np.sqrt(cdistw(a, b, mass, 'sqeuclidean'))
+            
+        case 'cosine':
+            Num = gramw(a, b, mass=mass)
+            DenX = _pad_dims_right(vecnormw(a, mass, 2), target_ndim)
+            DenY = vecnormw(b, mass, 2)
+            D = 1 - Num / (DenX * DenY)
+            
+        case 'correlation':
+            D = cdistw(demeanw(a, mass), demeanw(b, mass), mass, 'cosine')
+            
+        case _:
+            areas = _process_area_vector(mass, a.shape[0])
+            D = scipy_cdist(a, b, metric=metric, w=areas)
 
     return np.maximum(D, 0)
 
@@ -683,8 +663,6 @@ def solvew(
     np.ndarray
         The solution to the weighted least squares problem, of shape ``(n_maps_a, n_maps_b)``.
     """
-    # ved = EigenData(data=(data_a, data_b), mass=mass)
-    # a, b = ved.data
     a, b = data_a, data_b
     mass = _process_mass_matrix(mass, a.shape[0])
     _check_n_verts(a=a, b=b, mass=mass)
@@ -696,7 +674,6 @@ def lstsqw(
     data_b: NDArray[np.floating],
     mass: csc_matrix | NDArray[np.floating] | None,
     rcond: float | None = None
-# ) -> tuple[NDArray[np.floating], int, float, NDArray[np.floating]]:
 ) -> tuple[NDArray[np.floating[Any]], NDArray[np.floating[Any]], np.int32, NDArray[np.floating[Any]]]: 
     """
     Solve the weighted least squares problem using the vertex areas (i.e., lumped mass matrix),
@@ -722,8 +699,6 @@ def lstsqw(
         Least-squares solution. Shape is ``(n_maps_a, n_maps_b)`` if ``data_b`` is 2D, or
         ``(n_maps_a,)`` if ``data_b`` is 1D.
     """
-    # ved = EigenData(data=(data_a, data_b), mass=mass)
-    # a, b = ved.data
     mass = _process_mass_matrix(mass, data_a.shape[0])
     a, b = data_a, data_b
     _check_n_verts(a=a, b=b, mass=mass)
@@ -776,23 +751,20 @@ def parcellate(
 
     # Construct p = sparse parcellation matrix as (n_verts, n_parcels)
     # output = p.T @ mass @ data; or 
-    # output = p.T @ mass @ data / (p @ mass @ 1) if method == 'mean'
+    # output = p.T @ mass @ data / (p.T @ mass @ 1) if method == 'mean'
     parc_mat = _process_parcellation_matrix(parcellation)
     parc_mass = _dot_nd(parc_mat, _process_mass_matrix(mass, data.shape[0]))
     if method == 'mean':
         parc_mass /= parc_mass.sum(axis=1) 
 
-    data_parc = _multiply_nd(parc_mass, data)
-    return data_parc
-
+    return _multiply_nd(parc_mass, data)
 
 def sigmoid_rescale(
     data: NDArray[np.floating],
     steepness: float = 1.0,
     upper: float = 1.0,
     lower: float = 0.0,
-    center: float = 0.0,
-    checks: bool = True
+    center: float = 0.0
 ) -> NDArray[np.floating]:
     """
     Rescales the input data to be within the range ``(lower, upper)`` by applying to each ``data``
@@ -830,8 +802,4 @@ def sigmoid_rescale(
     ..  [1] Barnes, V., et al. (2026). Regional heterogeneity shapes macroscopic wave dynamics of
         the human and non-human primate cortex. bioRxiv. https://doi.org/10.64898/2026.01.22.701178
     """
-    # Format / validate arguments
-    # if checks is not False:
-    #     data = EigenData(data=data).data
-    
     return lower + (upper - lower) / (1 + np.exp(-steepness * (data - center)))

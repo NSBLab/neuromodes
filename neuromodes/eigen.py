@@ -454,7 +454,7 @@ class EigenSolver(Solver):
         return _decompose(
             data=data,
             emodes=self.emodes,
-            mass=self.mass
+            mass=self.mass,
             **kwargs
         )
     
@@ -507,7 +507,8 @@ class EigenSolver(Solver):
         return _compute_gem(
             emodes=self.emodes,
             evals=self.evals,
-            mass=self.mass,
+            mass=(None if 'weighted_pinv' in kwargs and kwargs['weighted_pinv'] is False
+                  else self.mass),  # TODO: test
             **kwargs
         )
     
@@ -527,7 +528,7 @@ class EigenSolver(Solver):
             evals=self.evals,
             mass=self.mass,
             hetero=self.hetero,
-            stiffness=self.stiffness
+            stiffness=self.stiffness,
             **kwargs
         )
     
