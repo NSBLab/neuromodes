@@ -21,8 +21,6 @@ from neuromodes.validation import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any
-
     from numpy.typing import NDArray
     from scipy.spatial.distance import _MetricCallback, _MetricKind
 
@@ -211,7 +209,6 @@ def _dot_diagonal_nd(
 
     return out
 
-# TODO: add _check_n_verts() and _process_mass_matrix() to funcs below
 def gramw(
     data_a: csc_matrix | NDArray[np.floating],
     data_b: csc_matrix | NDArray[np.floating] | None = None,
@@ -239,7 +236,7 @@ def gramw(
     """
     a, b = data_a, data_b
     b = a if b is None else b
-    mb = b if mass is None else _multiply_nd(mass, b)
+    mb = b if mass is None else _multiply_nd(_process_mass_matrix(mass, a.shape[0]), b)
     return _dot_nd(a, mb)
 
 def dotw(
@@ -271,7 +268,7 @@ def dotw(
         The weighted inner product array broadcasted over trailing dimensions.
     """
     a, b = data_a, data_b
-    mb = b if mass is None else _multiply_nd(mass, b)
+    mb = b if mass is None else _multiply_nd(_process_mass_matrix(mass, a.shape[0]), b)
     return _dot_diagonal_nd(a, mb, keepdims=keepdims)
 
 def ssqw(
@@ -502,7 +499,6 @@ def covw(
     Note that this function does not offer Bessel's correction, as mesh vertices are not IID samples
     and maps typically display spatial autocorrelation.
     """
-
     a_dm = demeanw(data, mass)
     b_dm = demeanw(data_b, mass) if data_b is not None else a_dm
     gram = gramw(a_dm, b_dm, mass=mass)
@@ -675,7 +671,7 @@ def lstsqw(
     data_b: NDArray[np.floating],
     mass: csc_matrix | NDArray[np.floating] | None,
     rcond: float | None = None
-) -> tuple[NDArray[np.floating[Any]], NDArray[np.floating[Any]], np.int32, NDArray[np.floating[Any]]]: 
+) -> tuple[NDArray[np.floating], NDArray[np.floating], np.int32, NDArray[np.floating]]: 
     """
     Solve the weighted least squares problem using the vertex areas (i.e., lumped mass matrix),
     equivalent to the approximation ``(√(areas)a)x ≈ √(areas)b``.

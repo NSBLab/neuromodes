@@ -39,21 +39,20 @@ class TestGramwShapesAndTypes:
     @pytest.mark.parametrize("sparse_m", [True, False])
     def test_nd_nd(self, dims_x, dims_y, sparse_x, sparse_y, sparse_m):
         A = 10
-        x = np.random.rand(A, *dims_x)
-        y = np.random.rand(A, *dims_y)
-        mass = np.random.rand(A, A)
+        rng = np.random.default_rng() # no seed as test is not statistical / should always pass
+        x = rng.random(size=(A, *dims_x))
+        y = rng.random(size=(A, *dims_y))
+        mass = rng.random(size=(A, A))
 
         if sparse_x:
-            if x.ndim == 2: 
-                x = sparse.csc_matrix(x)
-            else: 
+            if x.ndim != 2:
                 return
+            x = sparse.csc_matrix(x)
 
         if sparse_y:
-            if y.ndim == 2: 
-                y = sparse.csc_matrix(y)
-            else: 
+            if y.ndim != 2:
                 return
+            y = sparse.csc_matrix(y)
 
         if sparse_m:
             mass = sparse.csc_matrix(mass)
@@ -61,7 +60,7 @@ class TestGramwShapesAndTypes:
         gram = gramw(x, y, mass=mass)
         gram_values = gram.toarray() if issparse(gram) else gram
         assert gram.ndim == len(dims_x) + len(dims_y)
-        assert gram.shape[0:len(dims_x)] == dims_x
+        assert gram.shape[:len(dims_x)] == dims_x
         assert gram.shape[len(dims_x):] == dims_y
 
         expected = self._manual_mutiply(x, y, mass)
@@ -117,21 +116,20 @@ class TestDotwShapesAndTypes:
     def test_nd_nd(self, dims_x, dims_y, sparse_x, sparse_y, sparse_m, keepdims):
         A = 10
 
-        x = np.random.rand(A, *dims_x)
-        y = np.random.rand(A, *dims_y)
-        mass = np.random.rand(A, A)
+        rng = np.random.default_rng()
+        x = rng.random(size=(A, *dims_x))
+        y = rng.random(size=(A, *dims_y))
+        mass = rng.random(size=(A, A))
 
         if sparse_x:
-            if x.ndim == 2:
-                x = sparse.csc_matrix(x)
-            else:
+            if x.ndim != 2:
                 return
+            x = sparse.csc_matrix(x)
 
         if sparse_y:
-            if y.ndim == 2:
-                y = sparse.csc_matrix(y)
-            else:
+            if y.ndim != 2:
                 return
+            y = sparse.csc_matrix(y)
 
         if sparse_m:
             mass = sparse.csc_matrix(mass)
@@ -168,12 +166,13 @@ def random_2d():
     """Generate random data for testing."""
     n_verts = 100
     n_maps = 3
+    rng = np.random.default_rng()
 
-    X = np.random.rand(n_verts, n_maps)
-    Y = np.random.rand(n_verts, n_maps)
+    X = rng.random(size=(n_verts, n_maps))
+    Y = rng.random(size=(n_verts, n_maps))
 
     eye = sparse.eye(n_verts)  # identity mass for testing
-    lumped = sparse.diags(np.random.rand(n_verts), dtype=np.float64)
+    lumped = sparse.diags(rng.random(size=n_verts), dtype=np.float64)
 
     return X, Y, eye, lumped
 
@@ -518,9 +517,10 @@ class TestLumped2D:
 @pytest.fixture(scope='module')
 def random_3d(): 
     nv = 23
-    X = np.random.rand(nv, 3, 4)  # 3D data
-    Y = np.random.rand(nv, 2, 5)  # 3D data
-    massL = np.random.rand(nv, nv)
+    rng = np.random.default_rng()
+    X = rng.random(size=(nv, 3, 4))  # 3D data
+    Y = rng.random(size=(nv, 2, 5))  # 3D data
+    massL = rng.random(size=(nv, nv))
     mass = massL @ massL.T  # positive semi-definite mass matrix
     return X, Y, mass, massL
 
