@@ -277,7 +277,7 @@ def filter_spectrum(
 
     filtered_evals = transfer_function(evals)
     if filtered_evals.ndim == 1:
-        filtered_evals = diags(filtered_evals, dtype=evals.dtype, format='csc')
+        filtered_evals = diags(filtered_evals, dtype=evals.dtype).tocsc()
     if (filtered_evals.shape is None 
         or filtered_evals.shape != (n_modes, n_modes)): 
         raise ValueError(
