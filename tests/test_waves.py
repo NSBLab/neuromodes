@@ -8,7 +8,8 @@ import pytest
 from neuromodes import EigenSolver
 from neuromodes.io import fetch_example_map, fetch_example_surf
 from neuromodes.stats import sigmoid_rescale, zscorew
-from neuromodes.waves import _analytical_fc, _gen_noise, calc_wave_speed, sim_nft_waves
+from neuromodes.validation import _calc_wave_speed, _check_wave_speed
+from neuromodes.waves import _analytical_fc, _gen_noise
 
 
 @pytest.fixture(scope="module")
@@ -20,27 +21,16 @@ def solver():
     return solver.solve(n_modes=100, hetero=hetero)
 
 def test_unusual_wave_speed(solver):
-    with pytest.warns(UserWarning, match=r'range of 0-150 m/s \(calculated 47.1-162.6 m/s\).'):
-        solver.sim_nft_waves(r=1000, nt=10)
+    with pytest.warns(UserWarning, match=r'range of 0.0-150.0 m/s \(calculated 47.1-162.6 m/s\).'):
+        _check_wave_speed(r=1000, gamma=116, hetero=solver.hetero)
 
 def test_unusual_wave_speed_no_hetero(solver):
-    with pytest.warns(UserWarning, match=r'range of 0-115 m/s \(calculated 116.0 m/s\).'):
-        sim_nft_waves(
-            solver.emodes,
-            solver.evals,
-            mass=solver.mass,
-            r=1000,
-            speed_limits=(0, 115),
-            nt=100
-            )
-
-def test_single_speed_limit(solver):
-    with pytest.raises(ValueError, match="speed_limits must be a tuple"):
-        solver.sim_nft_waves(nt=10, r=18.0, speed_limits=150)
+    with pytest.warns(UserWarning, match=r'range of 0.0-115.0 m/s \(calculated 116.0 m/s\).'):
+        _check_wave_speed(r=1000, gamma=116, upper=115.0)
 
 def test_reversed_speed_limits(solver):
-    with pytest.raises(ValueError, match="speed_limits must be a tuple"):
-        solver.sim_nft_waves(nt=10, r=18.0, speed_limits=(150, 0))
+    with pytest.raises(ValueError, match=r"less than"):
+        _check_wave_speed(r=10, gamma=116, lower=150.0, upper=0.0)
 
 def test_sim_nft_waves_impulse(solver):
 
@@ -195,11 +185,11 @@ def test_sim_nft_waves_balloon_param(solver):
 def test_calc_wave_speed(solver):
 
     # Homogeneous case
-    speed = calc_wave_speed(r=18.0, gamma=116)
+    speed = _calc_wave_speed(r=18.0, gamma=116)
     assert isinstance(speed, float), "Output type is not float for hetero=None."
 
     # Heterogeneous case
-    speed = calc_wave_speed(r=18.0, gamma=116, hetero=solver.hetero)
+    speed = _calc_wave_speed(r=18.0, gamma=116, hetero=solver.hetero)
     assert np.all(speed > 0), "Output contains non-positive wave speeds when using hetero."
     assert speed.shape == (solver.n_verts,), "Output shape is incorrect when using hetero." # type: ignore
 

@@ -417,3 +417,82 @@ def _is_integer_sequence_of_sequences(x) -> TypeGuard[Sequence[Sequence[int]]]:
     Check if x is an sequence of sequences of integers.
     """
     return _is_nonstring_sequence(x) and all(_is_integer_sequence(i) for i in x)
+
+
+def _check_wave_speed(
+    r: float,
+    gamma: float,
+    hetero: NDArray[np.floating] | None = None, 
+    lower: float = 0.0,
+    upper: float = 150.0
+) -> None: 
+    """
+    Check that wave speed is within a reasonable range (default: 0-150 m/s). If a heterogeneity map
+    is provided, check that all vertex-wise wave speeds are within the range.
+
+    Parameters
+    ----------
+    r : float
+        Axonal length scale for wave propagation in millimeters.
+    gamma : float
+        Damping parameter for wave propagation in seconds^-1.
+    hetero : array-like, optional
+        Scaled heterogeneity map of shape (n_verts,). If ``None``, wave speed is assumed to be
+        spatially uniform. To scale a heterogeneity map, use :func:eigen.scale_hetero. Default is
+        ``None``.
+    lower : float, optional
+        Lower bound for wave speed in meters per second. Default is 0.0.
+    upper : float, optional
+        Upper bound for wave speed in meters per second. Default is 150.0.
+
+    Raises
+    ------
+    ValueError
+        If any calculated wave speed is outside the specified bounds.
+    """
+    if lower < 0:
+        raise ValueError("lower bound for wave speed must be non-negative.")
+    if lower >= upper:
+        raise ValueError("lower bound for wave speed must be less than upper bound.")
+    speed = _calc_wave_speed(r, gamma, hetero=hetero)
+    min_speed, max_speed = np.min(speed), np.max(speed)
+    if min_speed < lower or max_speed > upper:
+        calc_str = min_speed if min_speed == max_speed else f"{min_speed:.1f}-{max_speed:.1f}"
+        warn("The combination of r, gamma, and hetero leads to wave speeds "
+                f"outside the range of {lower}-{upper} m/s (calculated "
+                f"{calc_str} m/s). Consider changing these parameters to ensure physiologically "
+                "plausible wave speeds, or adjust speed_limits.")
+    
+
+def _calc_wave_speed(
+    r: float,
+    gamma: float,
+    hetero: NDArray[np.floating] | None = None
+) -> float | NDArray[np.floating]:
+    """
+    Calculate wave speed (m/s) based on the two parameters of the wave model. If a scaled
+    heterogeneity map is provided, wave speeds are calculated for each cortical vertex (i.e., each
+    entry of ``hetero``).
+    
+    Parameters
+    ----------
+    r : float
+        Axonal length scale for wave propagation in millimeters.
+    gamma : float
+        Damping parameter for wave propagation in seconds^-1.
+    hetero : array-like, optional
+        Scaled heterogeneity map of shape (n_verts,). If ``None``, wave speed is assumed to be
+        spatially uniform. To scale a heterogeneity map, use :func:eigen.scale_hetero. Default is
+        ``None``.
+    
+    Returns
+    -------
+    float or np.ndarray
+        Wave speed across the whole cortex in meters per second, or at each vertex if ``hetero`` is
+        provided.
+    """
+    speed = (r / 1000) * gamma # Convert r to meters
+    if hetero is not None:
+        speed *= np.sqrt(hetero)
+
+    return speed

@@ -547,7 +547,6 @@ class EigenSolver(Solver):
             emodes=self.emodes,
             evals=self.evals,
             mass=self.mass,
-            hetero=self.hetero,
             stiffness=self.stiffness,
             **kwargs
         )

@@ -36,8 +36,6 @@ def sim_nft_waves(
     method: _PDEKind = "fourier",
     mass: csc_matrix | None = None,
     stiffness: csc_matrix | None = None, # only used for FEM
-    speed_limits: tuple[float, float] | None = (0, 150),
-    hetero: NDArray[np.floating] | None = None,
     seed: int | None = None,
     cache_input: bool = False,
     n_jobs: int = 1, # only used for FEM
@@ -141,7 +139,7 @@ def sim_nft_waves(
         activity in the cerebral cortex. Physical Review E. https://doi.org/10.1103/physreve.56.826
     """
 
-    n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, hetero=hetero, ext_input=ext_input)
+    n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, ext_input=ext_input)
     if method not in ['fourier', 'ode', 'fem']:
         raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
     if n_verts is None: 
@@ -156,19 +154,6 @@ def sim_nft_waves(
         raise ValueError("dt must be positive.")
     if nt is not None and (not isinstance(nt, int) or nt <= 0):
         raise ValueError("nt must be None or a positive integer.")
-    if speed_limits is not None:
-        if (not isinstance(speed_limits, tuple) or not len(speed_limits) == 2
-            or speed_limits[0] < 0 or speed_limits[0] >= speed_limits[1]):
-            raise ValueError("speed_limits must be a tuple of (min_speed, max_speed), where "
-                             "0 ≤ min_speed < max_speed.")
-        speed = calc_wave_speed(r, gamma, hetero=hetero)
-        min_speed, max_speed = np.min(speed), np.max(speed)
-        if min_speed < speed_limits[0] or max_speed > speed_limits[1]:
-            calc_str = min_speed if min_speed == max_speed else f"{min_speed:.1f}-{max_speed:.1f}"
-            warn("The combination of r, gamma, and hetero leads to wave speeds "
-                 f"outside the range of {speed_limits[0]}-{speed_limits[1]} m/s (calculated "
-                 f"{calc_str} m/s). Consider changing these parameters to ensure physiologically "
-                 "plausible wave speeds, or adjust speed_limits.")
 
     if ext_input is not None:
         if nt is not None:
@@ -286,39 +271,6 @@ def balloon_model(
 
     # Transform timeseries from modal coefficients back to vertex space
     return _multiply_nd(emodes, bold_coeffs)
-
-def calc_wave_speed(
-    r: float,
-    gamma: float,
-    hetero: NDArray[np.floating] | None = None
-) -> float | NDArray[np.floating]:
-    """
-    Calculate wave speed (m/s) based on the two parameters of the wave model. If a scaled
-    heterogeneity map is provided, wave speeds are calculated for each cortical vertex (i.e., each
-    entry of ``hetero``).
-    
-    Parameters
-    ----------
-    r : float
-        Axonal length scale for wave propagation in millimeters.
-    gamma : float
-        Damping parameter for wave propagation in seconds^-1.
-    hetero : array-like, optional
-        Scaled heterogeneity map of shape (n_verts,). If ``None``, wave speed is assumed to be
-        spatially uniform. To scale a heterogeneity map, use :func:eigen.scale_hetero. Default is
-        ``None``.
-    
-    Returns
-    -------
-    float or np.ndarray
-        Wave speed across the whole cortex in meters per second, or at each vertex if ``hetero`` is
-        provided.
-    """
-    speed = (r / 1000) * gamma # Convert r to meters
-    if hetero is not None:
-        speed *= np.sqrt(hetero)
-
-    return speed
 
 def _gen_noise(
     n_verts: int,
