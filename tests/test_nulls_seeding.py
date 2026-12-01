@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Final
 
 import numpy as np
 import pytest
@@ -10,7 +11,7 @@ from neuromodes.io import fetch_example_map, fetch_example_surf
 from neuromodes.nulls import eigenstrap
 
 # Params
-res = '4k'
+res: Final = '4k'
 n_modes = 100 # should be a square number
 n_maps = 3
 n_nulls = 20
@@ -53,26 +54,16 @@ def nulls_orig():
         
     return np.load(nulls_file)
 
+@pytest.mark.parametrize("shape", [(), (1,), (n_maps,), (1, 1), (n_maps, 1), (1, n_maps), (n_maps, n_maps)])
 @pytest.mark.parametrize("rotation_method", rotation_options)
 @pytest.mark.parametrize("randomize", randomize_options)
 @pytest.mark.parametrize("residual", residual_options) 
 @pytest.mark.parametrize("seed", [None, 0, 42, np.random.choice(n_nulls, n_nulls, replace=False)])
-def test_seed_options_1d(solver, test_data, seed, rotation_method, randomize, residual):
-    """Test different seed options run without errors (1D data)"""
-    test_data_1d = test_data[:, 0]
-    nulls = solver.eigenstrap(test_data_1d, n_nulls=n_nulls, seed=seed, rotation_method=rotation_method, randomize=randomize, residual=residual)
-    assert nulls.shape == (solver.n_verts, n_nulls)
-    assert np.isfinite(nulls).all(), \
-        f"Nulls contain non-finite values for seed={seed}"
-
-@pytest.mark.parametrize("rotation_method", rotation_options)
-@pytest.mark.parametrize("randomize", randomize_options)
-@pytest.mark.parametrize("residual", residual_options) 
-@pytest.mark.parametrize("seed", [None, 0, 42, np.random.choice(n_nulls, n_nulls, replace=False)])
-def test_seed_options(solver, test_data, seed, rotation_method, randomize, residual):
+def test_seed_options(solver, shape, seed, rotation_method, randomize, residual):
     """Test different seed options run without errors (2D data)"""
+    test_data = np.random.rand(solver.n_verts, *shape)
     nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, seed=seed, rotation_method=rotation_method, randomize=randomize, residual=residual)
-    assert nulls.shape == (solver.n_verts, n_nulls, test_data.shape[1])
+    assert nulls.shape == test_data.shape + (n_nulls,)
     assert np.isfinite(nulls).all(), \
         f"Nulls contain non-finite values for seed={seed}"
     
@@ -127,7 +118,7 @@ def test_seeds_reordered(solver, test_data, rotation_method, randomize, residual
     a1 = solver.eigenstrap(test_data, n_nulls=n_nulls, seed=np.arange(n_nulls), rotation_method=rotation_method, randomize=randomize, residual=residual)
     a2 = solver.eigenstrap(test_data, n_nulls=n_nulls, seed=np.flip(np.arange(n_nulls)), rotation_method=rotation_method, randomize=randomize, residual=residual)
 
-    assert np.allclose(np.flip(a1,axis=1), a2, atol=1e-10), \
+    assert np.allclose(np.flip(a1,axis=-1), a2, atol=1e-10), \
         "Nulls generated with the same seed should be identical regardless of seed position"
 
 @pytest.mark.parametrize("rotation_method", rotation_options)
@@ -138,7 +129,7 @@ def test_seed_reordered_data(solver, test_data, rotation_method, randomize, resi
     a1 = solver.eigenstrap(test_data, n_nulls=n_nulls, seed=1, rotation_method=rotation_method, randomize=randomize, residual=residual)
     a2 = solver.eigenstrap(np.flip(test_data, axis=1), n_nulls=n_nulls, seed=1, rotation_method=rotation_method, randomize=randomize, residual=residual)
 
-    assert np.allclose(np.flip(a1, axis=2), a2, atol=1e-10), \
+    assert np.allclose(np.flip(a1, axis=1), a2, atol=1e-10), \
         "Nulls generated with the same seed should be identical regardless of input data order"
 
 @pytest.mark.parametrize("rotation_method", rotation_options)
@@ -151,12 +142,12 @@ def test_seed_single_multiple(solver, test_data, rotation_method, randomize, res
     for i in range(2):
         # If the input seed is a tuple or array, it should use that seed directly
         a2 = solver.eigenstrap(test_data, n_nulls=1, seed=(i,), rotation_method=rotation_method, randomize=randomize, residual=residual)
-        assert np.allclose(a1[:, i:i+1, :], a2, atol=1e-10), \
+        assert np.allclose(a1[..., [i]], a2, atol=1e-10), \
             f"Nulls generated with seed {i} should be identical"
         
         # If the input seed is a single integer, it should use that to spawn a new set of seed(s)
         b1 = solver.eigenstrap(test_data, n_nulls=1, seed=i, rotation_method=rotation_method, randomize=randomize, residual=residual)
-        assert not np.allclose(a1[:, i:i+1, :], b1, atol=1e-10), \
+        assert not np.allclose(a1[..., [i]], b1, atol=1e-10), \
             f"Nulls generated with seed {i} should be different when passed as single integer vs array"
 
 @pytest.mark.parametrize("randomize", [False])  # only rotation_method may be affected by global state
@@ -211,7 +202,7 @@ def test_reproducibility_number_nulls(solver, test_data, rotation_method, random
     a1 = solver.eigenstrap(test_data, n_nulls=n_nulls, seed=1, rotation_method=rotation_method, randomize=randomize, residual=residual)
     a2 = solver.eigenstrap(test_data, n_nulls=n_nulls-1, seed=1, rotation_method=rotation_method, randomize=randomize, residual=residual)
 
-    assert np.allclose(a1[:,:-1], a2, atol=1e-10), \
+    assert np.allclose(a1[...,:-1], a2, atol=1e-10), \
         "Nulls with the same seed should be identical"
 
 @pytest.mark.parametrize("rotation_method", rotation_options)
@@ -222,7 +213,7 @@ def test_reproducibility_number_data(solver, test_data, rotation_method, randomi
     a1 = solver.eigenstrap(test_data, n_nulls=n_nulls, seed=1, rotation_method=rotation_method, randomize=randomize, residual=residual)
     a2 = solver.eigenstrap(test_data[:,:-1], n_nulls=n_nulls, seed=1, rotation_method=rotation_method, randomize=randomize, residual=residual)
 
-    assert np.allclose(a1[:,:,:-1], a2, atol=1e-10), \
+    assert np.allclose(a1[:,:-1], a2, atol=1e-10), \
         "Nulls with the same seed should be identical"
 
 @pytest.mark.parametrize("rotation_method", ['qr']) # only new method supports this
@@ -237,8 +228,8 @@ def test_reproducibility_number_groups_qr(solver, test_data, rotation_method, ra
     a2 = solver.eigenstrap(test_data[:,:1], n_nulls=n_nulls, seed=seed, rotation_method=rotation_method, 
                            randomize=randomize, residual=residual, n_groups=n_groups)
     # Nulls won't be exactly equal, but betas should be
-    beta1 = solver.decompose(np.squeeze(a1, axis=2))
-    beta2 = solver.decompose(np.squeeze(a2, axis=2))
+    beta1 = solver.decompose(a1)
+    beta2 = solver.decompose(a2)
 
     assert np.allclose(beta1[:n_groups**2,:], beta2[:n_groups**2,:], atol=1e-10), \
         "Nulls with the same seed should be identical regardless of number of groups"
@@ -255,8 +246,8 @@ def test_reproducibility_number_groups_scipy(solver, test_data, rotation_method,
     a2 = solver.eigenstrap(test_data[:,:1], n_nulls=n_nulls, seed=seed, rotation_method=rotation_method, 
                            randomize=False, residual=residual, n_groups=n_groups)
     # Nulls won't be exactly equal, but betas should be
-    beta1 = solver.decompose(np.squeeze(a1, axis=2))
-    beta2 = solver.decompose(np.squeeze(a2, axis=2))
+    beta1 = solver.decompose(a1)
+    beta2 = solver.decompose(a2)
 
     assert np.allclose(beta1[:n_groups**2,:], beta2[:n_groups**2,:], atol=1e-10), \
         "Nulls with the same seed should be identical regardless of number of groups"
