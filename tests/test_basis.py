@@ -27,16 +27,13 @@ class TestIdentity:
             # The mode should load onto only itself due to orthogonality
             coeffs_expected = np.zeros((solver.n_modes,))
             coeffs_expected[i] = 1
-            np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method]), \
-                f'Decomposition of mode {i} failed.'
+            np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method])
 
             recon = reconstruct(coeffs, solver.emodes)
-            np.testing.assert_allclose(recon, solver.emodes[:, i], atol=ATOL[method]), \
-                f'Final reconstruction of mode {i} does not match input mode.'
+            np.testing.assert_allclose(recon, solver.emodes[:, i], atol=ATOL[method])
 
             filtered = filter_spectrum(solver.emodes[:, i], solver.emodes, solver.evals, mass=solver.mass, method=method)
-            np.testing.assert_allclose(filtered, solver.emodes[:, i], atol=ATOL[method]), \
-                f'Filtered mode {i} does not match input mode.'
+            np.testing.assert_allclose(filtered, solver.emodes[:, i], atol=ATOL[method])
 
             error = calc_recon_error(solver.emodes[:, i], filtered, mass=solver.mass, metric='euclidean')
             np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -46,16 +43,13 @@ class TestIdentity:
         emodes = solver.emodes
 
         coeffs = decompose(data=emodes, emodes=emodes, mass=solver.mass, method=method)
-        np.testing.assert_allclose(coeffs, np.eye(solver.n_modes), atol=ATOL[method]), \
-            'Decomposition of modes onto themselves failed.'
+        np.testing.assert_allclose(coeffs, np.eye(solver.n_modes), atol=ATOL[method])
 
         recon = reconstruct(coeffs, emodes)
-        np.testing.assert_allclose(recon, emodes, atol=ATOL[method]), \
-            'Final reconstructions do not match input modes.'
+        np.testing.assert_allclose(recon, emodes, atol=ATOL[method])
 
         filtered = filter_spectrum(emodes, emodes, solver.evals, mass=solver.mass, method=method)
-        np.testing.assert_allclose(filtered, emodes, atol=ATOL[method]), \
-            'Filtered modes do not match input modes.'
+        np.testing.assert_allclose(filtered, emodes, atol=ATOL[method])
 
         error = calc_recon_error(emodes, filtered, mass=solver.mass, metric='euclidean')
         np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -67,16 +61,13 @@ class TestIdentity:
 
         coeffs = decompose(data=data, emodes=emodes, mass=solver.mass, method=method)
         coeffs_expected = np.stack((np.eye(solver.n_modes), np.eye(solver.n_modes)), axis=2)
-        np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method]), \
-            'Decomposition of modes onto themselves failed for 3D data.'
+        np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method])
 
         recon = reconstruct(coeffs, emodes)
-        np.testing.assert_allclose(recon, data, atol=ATOL[method]), \
-            'Final reconstructions do not match input modes for 3D data.'
+        np.testing.assert_allclose(recon, data, atol=ATOL[method])
 
         filtered = filter_spectrum(data, emodes, solver.evals, mass=solver.mass, method=method)
-        np.testing.assert_allclose(filtered, data, atol=ATOL[method]), \
-            'Filtered modes do not match input modes for 3D data.'
+        np.testing.assert_allclose(filtered, data, atol=ATOL[method])
 
         error = calc_recon_error(data, filtered, mass=solver.mass, metric='euclidean')
         np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -89,16 +80,13 @@ class TestRandomMaps:
         data = _multiply_nd(solver.emodes, weights)
 
         coeffs = decompose(data, solver.emodes, mass=solver.mass, method=method)
-        np.testing.assert_allclose(coeffs, weights), \
-            'Decomposition of random maps failed.'
+        np.testing.assert_allclose(coeffs, weights)
         
         recon = reconstruct(coeffs, solver.emodes)
-        np.testing.assert_allclose(recon, data), \
-            'Final reconstructions of random maps do not match input data.'
+        np.testing.assert_allclose(recon, data)
         
         filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, method=method)
-        np.testing.assert_allclose(filtered, data), \
-            'Filtered data does not match input data.'
+        np.testing.assert_allclose(filtered, data)
 
         error = calc_recon_error(data, filtered, mass=solver.mass)
         np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -111,20 +99,16 @@ class TestRandomMaps:
         data = _multiply_nd(solver.emodes[:, :mode_counts], weights)
 
         coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_counts=mode_counts, method=method)
-        np.testing.assert_allclose(coeffs, weights), \
-            'Decomposition of random maps failed.'
+        np.testing.assert_allclose(coeffs, weights)
 
         coeffs_all = decompose(data, solver.emodes, mass=solver.mass)
-        np.testing.assert_allclose(coeffs_all[:mode_counts], weights), \
-            'Full decomposition does not match partial decomposition for mode counts.'
+        np.testing.assert_allclose(coeffs_all[:mode_counts], weights)
 
         recon = reconstruct(coeffs, solver.emodes, mode_counts=mode_counts)
-        np.testing.assert_allclose(recon, data), \
-            'Final reconstructions of random maps do not match input data.'
+        np.testing.assert_allclose(recon, data)
 
         filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_counts=mode_counts, method=method)
-        np.testing.assert_allclose(filtered, data), \
-            'Filtered data does not match input data.'
+        np.testing.assert_allclose(filtered, data)
 
         error = calc_recon_error(data, filtered, mass=solver.mass)
         np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -175,20 +159,16 @@ class TestRandomMaps:
         coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_ids=mode_ids, method=method)
         assert coeffs.shape == (len(mode_ids),) + data_shape, \
             f'coeffs shape is incorrect for mode IDs {mode_ids}'
-        np.testing.assert_allclose(coeffs, weights), \
-            f'Decomposition of random maps failed for mode IDs {mode_ids}'
+        np.testing.assert_allclose(coeffs, weights)
 
         coeffs_all = decompose(data, solver.emodes, mass=solver.mass)
-        np.testing.assert_allclose(coeffs_all[mode_ids], weights), \
-            f'Full decomposition does not match partial decomposition for mode IDs {mode_ids}'
+        np.testing.assert_allclose(coeffs_all[mode_ids], weights)
 
         recon = reconstruct(coeffs, solver.emodes, mode_ids=mode_ids)
-        np.testing.assert_allclose(recon, data), \
-            f'Final reconstructions of random maps do not match input data for mode IDs {mode_ids}'
+        np.testing.assert_allclose(recon, data)
 
         filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_ids=mode_ids, method=method)
-        np.testing.assert_allclose(filtered, data), \
-            f'Filtered data does not match input data for mode IDs {mode_ids}'
+        np.testing.assert_allclose(filtered, data)
     
         error = calc_recon_error(data, filtered, mass=solver.mass)
         assert error.shape == data_shape, \
@@ -289,4 +269,3 @@ def test_error_vs_nmodes(solver, method):
     np.testing.assert_allclose(np.nan_to_num(cor_error[:,0], nan=1.0), 1.0)
     np.testing.assert_allclose(cor_error[:,-1], 0, atol=1e-6)
     np.testing.assert_allclose(euc_error[:,-1], 0, atol=1e-6)
-
