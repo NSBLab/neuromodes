@@ -87,8 +87,8 @@ def _check_n_modes(
             n_modes = emodes.shape[1]
         elif evals is not None:
             n_modes = evals.shape[0]
-        else:
-            raise ValueError("Unable to determine n_modes; please provide at least one of n_modes, emodes, or evals.")
+    if n_modes is None: # structure like this to help pyright
+        raise ValueError("Unable to determine n_modes; please provide at least one of n_modes, emodes, or evals.")
     if emodes is not None and emodes.shape[1] < n_modes:
         raise ValueError(f"emodes ({emodes.shape[1]}) must have at least n_modes ({n_modes}) columns")
     if evals is not None and evals.shape[0] < n_modes:
