@@ -1,10 +1,16 @@
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 from lapy.shapedna import normalize_ev
 
-from neuromodes.eigen import EigenSolver, align_basis, get_eigengroup_inds, is_orthonormal_basis
+from neuromodes.eigen import (
+    EigenSolver,
+    align_basis,
+    get_eigengroup_inds,
+    is_orthonormal_basis,
+)
 from neuromodes.io import fetch_example_map, fetch_example_surf, fetch_example_vol
 from neuromodes.mesh import normalize_vol
 from neuromodes.stats import sigmoid_rescale, zscorew
@@ -221,26 +227,40 @@ def test_reading_writing_h5_all_modes(solver, tmp_path):
         assert np.allclose(getattr(solver2, sparse).toarray(), getattr(solver, sparse).toarray()), \
             f"Sparse dataset '{sparse}' read from HDF5 does not match."
 
+    # check solver config while we're here
+    for key in solver._solve_config:
+        if key == "v0":
+            np.testing.assert_array_equal(solver2._solve_config[key], solver._solve_config[key])
+        else:
+            assert solver2._solve_config[key] == solver._solve_config[key], \
+                f"Solver config '{key}' read from HDF5 does not match."
+
 def test_reading_writing_h5_zero_modes(solver, tmp_path):
     h5_path = tmp_path / "solver_zero.h5"
-    solver.write_h5(h5_path, n_modes=0)
-    solver2 = EigenSolver.read_h5(h5_path, n_modes=0)
 
-    assert solver2.emodes.shape[1] == 0, "Expected zero modes read from HDF5."
-    assert solver2.evals.shape[0] == 0, "Expected zero eigenvalues read from HDF5."
+    solver.write_h5(h5_path, n_modes=0)
+
+    # No modes should be saved
+    with h5py.File(h5_path, 'r') as f:
+        assert 'mass' in f, "HDF5 file should contain 'mass' dataset."
+        assert 'emodes' not in f, "HDF5 file should not contain 'emodes' dataset when n_modes=0."
+        assert 'evals' not in f, "HDF5 file should not contain 'evals' dataset when n_modes=0."
+        assert 'n_modes' not in f.attrs, \
+            "HDF5 file should not have 'n_modes' attribute when n_modes=0."
+
+    # Reading back should yield a solver with no modes
+    solver = EigenSolver.read_h5(h5_path, n_modes=0)
+    assert solver._emodes is None, "Expected no modes read from HDF5."
+    assert solver._evals is None, "Expected no eigenvalues read from HDF5."
+    assert solver._n_modes is None, \
+        "Expected n_modes to be None for solver read from HDF5 with n_modes=0."
+
 
 def test_reading_writing_h5_more_modes(solver, tmp_path):
     h5_path = tmp_path / "solver_more.h5"
-    solver.write_h5(h5_path, n_modes=solver.n_modes + 1)
 
-    # Requesting more modes functions the same as requesting more data from an array
-    # e.g. `a = np.arange(10); a[:20]` returns all 10 elements, not 20, and does not error
-    solver2 = EigenSolver.read_h5(h5_path, n_modes=solver.n_modes + 1)
-
-    # Test that n_modes gets reset to the actual number, not the requested number
-    np.testing.assert_equal(solver2.n_modes, solver.n_modes)
-    np.testing.assert_allclose(solver2.emodes, solver.emodes)
-    np.testing.assert_allclose(solver2.evals, solver.evals)
+    with pytest.raises(ValueError, match=r"in the range \[0, self.n_modes = 16\], or None"):
+        solver.write_h5(h5_path, n_modes=solver.n_modes + 1)
 
 @pytest.mark.parametrize("n_modes", [0, 1])
 def test_reading_writing_h5_unsolved_modes(surf_medmask, n_modes, tmp_path):
@@ -253,7 +273,7 @@ def test_reading_writing_h5_unsolved_modes(surf_medmask, n_modes, tmp_path):
     s.write_h5(h5_path)
 
     with pytest.raises(ValueError, match="No modes were saved, but n_modes"):
-        EigenSolver.read_h5(h5_path, n_modes=n_modes)
+        EigenSolver.read_h5(h5_path, n_modes=1)
 
     s2 = EigenSolver.read_h5(h5_path)
     assert s2._emodes is None, "Expected no modes read from HDF5."
@@ -263,7 +283,7 @@ def test_reading_writing_h5_unsolved_modes(surf_medmask, n_modes, tmp_path):
 def test_reading_writing_h5_some_modes(solver, tmp_path):
     alln = solver.n_modes
     halfn = solver.n_modes // 2
-    error_msg = f"Unexpected number of modes read from HDF5."
+    error_msg = "Unexpected number of modes read from HDF5."
 
     # write default modes and see how many are read back
     h5_path = tmp_path / "solver_default.h5"
@@ -300,6 +320,29 @@ def test_reading_writing_h5_some_modes(solver, tmp_path):
 
     solver4 = EigenSolver.read_h5(h5_path, n_modes=halfn)
     np.testing.assert_allclose(solver4.emodes, solver.emodes[:, :halfn], err_msg=error_msg)
+
+def test_reading_writing_h5_solve_config(solver, tmp_path):
+    h5_path = tmp_path / "solver_seed.h5"
+    sigma = 1
+    seed = 2400
+    v0 = np.random.default_rng(seed).standard_normal(size=solver.n_verts)
+    set_emode1 = False
+    align_emodes = False
+
+    solver.solve(2, sigma=sigma, seed=seed, v0=v0, set_emode1=set_emode1, align_emodes=align_emodes)
+    solver.write_h5(h5_path)
+    solver.solve(16, seed=0)
+
+    solver2 = EigenSolver.read_h5(h5_path)
+    assert solver2._solve_config["sigma"] == sigma, \
+        "Sigma value read from HDF5 does not match the saved value."
+    assert solver2._solve_config["seed"] == seed, \
+        "Seed value read from HDF5 does not match the saved value."
+    np.testing.assert_allclose(solver2._solve_config["v0"], v0, err_msg="v0 values do not match.")
+    assert solver2._solve_config["set_emode1"] == set_emode1, \
+        "set_emode1 value read from HDF5 does not match the saved value."
+    assert solver2._solve_config["align_emodes"] == align_emodes, \
+        "align_emodes value read from HDF5 does not match the saved value."
 
 def test_unaligned_modes(solver, surf_medmask):
     emodes = solver.emodes
