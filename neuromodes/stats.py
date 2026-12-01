@@ -211,6 +211,7 @@ def _dot_diagonal_nd(
 
     return out
 
+# TODO: add _check_n_verts() and _process_mass_matrix() to funcs below
 def gramw(
     data_a: csc_matrix | NDArray[np.floating],
     data_b: csc_matrix | NDArray[np.floating] | None = None,

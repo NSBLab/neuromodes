@@ -52,35 +52,33 @@ def _check_n_verts(
         if arr is None:
             continue
 
-        if not hasattr(arr, "shape") or len(arr.shape) == 0:
+        if not hasattr(arr, "shape"):
             raise TypeError(
                 f"Argument '{name}' must be an array or matrix with a valid .shape attribute; "
                 f"got type {type(arr).__name__}."
             )
+        if len(arr.shape) == 0:
+            raise ValueError(f"Argument '{name}' must have at least one dimension; got shape "
+                             f"{arr.shape}.")
 
         curr_height = int(arr.shape[0])
         if n_verts is None:
             n_verts = curr_height
 
         if curr_height != n_verts:
-            msg = (
+            raise ValueError(
                 f"Spatial dimension mismatch in argument '{name}': got shape[0] = {curr_height}, "
-                f"but expected {n_verts}"
+                f"but expected {n_verts} ({'inferred from preceding inputs' if n_verts is None else 'specified by n_verts'})."
             )
-            if n_verts is None:
-                msg += " (inferred from preceding inputs)."
-            else:
-                msg += " (specified by n_verts)."
-            raise ValueError(msg)
 
     if n_verts is None:
         raise ValueError("No valid arrays were provided to infer n_verts, and n_verts was not specified.")
     return n_verts
 
 def _check_n_modes(
-        emodes: NDArray | None = None,
-        evals: NDArray | None = None,
-        n_modes: int | None = None, # the number of modes you are seeking to get from the emodes/evals
+    emodes: NDArray | None = None,
+    evals: NDArray | None = None,
+    n_modes: int | None = None, # the number of modes you are seeking to get from the emodes/evals
 ) -> int:
     if emodes is not None and evals is not None and emodes.shape[1] != evals.shape[0]: # TODO P1 change wording of this error and above (and tests)
             raise ValueError(f"emodes ({emodes.shape[1]}) and evals ({evals.shape[0]}) must have shapes that are compatible")
@@ -89,8 +87,8 @@ def _check_n_modes(
             n_modes = emodes.shape[1]
         elif evals is not None:
             n_modes = evals.shape[0]
-    if n_modes is None: 
-        raise ValueError("Unable to determine n_modes; please provide at least one of n_modes, emodes, or evals.")
+        else:
+            raise ValueError("Unable to determine n_modes; please provide at least one of n_modes, emodes, or evals.")
     if emodes is not None and emodes.shape[1] < n_modes:
         raise ValueError(f"emodes ({emodes.shape[1]}) must have at least n_modes ({n_modes}) columns")
     if evals is not None and evals.shape[0] < n_modes:
@@ -115,7 +113,8 @@ def _check_symmetric(
 
     diff = mat - mat.T
     if diff.nnz > 0:
-        max_entry = float(np.max(np.abs(mat.data))) if mat.nnz > 0 else 0.0
+        # TODO: consider if we need the extra if, depending on if 0 entries contribute to nnz
+        max_entry = float(np.max(np.abs(mat.data))) if mat.nnz > 0 else 0.0  
         if float(np.max(np.abs(diff.data))) > atol + rtol * max_entry:
             raise ValueError(
                 f"{name} matrix must be symmetric within rtol={rtol}, atol={atol}."
@@ -156,7 +155,7 @@ def _check_mass(
     _check_symmetric(mass, "Mass", rtol=rtol, atol=atol)
 
     if not _is_diagonal_dominant(mass, strict=False, rtol=rtol, atol=atol):
-        raise ValueError("Mass matrix is not positive semi-definite (diagonally dominant).")
+        raise ValueError("Mass matrix is not diagonally dominant.")
 
     diag = mass.diagonal()
     is_lumped = np.count_nonzero(np.abs(mass.data) > atol) == np.count_nonzero(np.abs(diag) > atol)
@@ -171,9 +170,7 @@ def _check_mass(
         _check_one_component(mass, "Mass")
         col_sum = np.asarray(mass.sum(axis=0)).ravel()
         if not np.allclose(col_sum, 2.0 * diag, rtol=rtol, atol=atol):
-            raise ValueError(
-                "Unlumped mass matrix column sums must equal twice the diagonal."
-            )
+            raise ValueError("Unlumped mass matrix column sums must equal twice the diagonal.")
 
     if np.any(np.isclose(diag, 0.0, atol=atol)):
         warn(
@@ -213,6 +210,7 @@ def _check_emodes_evals(
     rtol: float = 1e-8,
     atol: float = 1e-12,
 ) -> None:
+    from neuromodes.stats import meanw
 
     n_modes = _check_n_modes(emodes=emodes, evals=evals)
     _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness)
@@ -230,24 +228,20 @@ def _check_emodes_evals(
         )
 
     # 3. Check first eigenmode (and only the first) is constant
-    mode0 = emodes[:, 0]
-    if not np.allclose(mode0, np.mean(mode0), rtol=rtol, atol=atol):
+    mode_means = meanw(emodes, mass)
+    if not np.allclose(emodes[:, 0], mode_means[0], rtol=rtol, atol=atol):
         raise ValueError("First eigenmode must be constant across all vertices.")
 
     for j in range(1, n_modes):
-        mode_j = emodes[:, j]
-        if np.allclose(mode_j, np.mean(mode_j), rtol=rtol, atol=atol):
+        if np.allclose(emodes[:, j], mode_means[j], rtol=rtol, atol=atol):
             raise ValueError(f"Eigenmode {j} is constant; only the first eigenmode may be constant.")
 
     # 4. Check first eigenvalue (and only the first) is zero
     if not np.isclose(evals[0], 0.0, atol=atol):
         raise ValueError(f"First eigenvalue must be zero; got {evals[0]}.")
 
-    if np.any(np.isclose(evals[1:], 0.0, atol=atol)):
-        raise ValueError("Only the first eigenvalue may be zero; all others must be positive.")
-
     # 5. Check eigenvalues are non-decreasing
-    if np.any(np.diff(evals[1:]) < 0):
+    if np.any(np.diff(evals) < 0):
         raise ValueError("Eigenvalues must be sorted in non-decreasing order.")
     
 def _process_parcellation_matrix(
@@ -351,7 +345,7 @@ def _process_mode_ids(
     # mode_counts is just shorthand for mode_ids
     # If mode_counts is provided, reformat into mode_ids
     if mode_counts is not None and mode_ids is not None:
-        raise UserWarning("Both mode_counts and mode_ids provided; mode_counts will be ignored.")
+        warn("Both mode_counts and mode_ids provided; mode_counts will be ignored.", UserWarning)
 
     # We don't do squeeze_output = len(output) == 1 to have better type checking
     # ie determine squeeze_output based on the input type rather than the output length
@@ -388,7 +382,7 @@ def _process_mode_ids(
 
 def _is_nonstring_sequence(x) -> TypeGuard[Sequence[Any]]:
     """
-    Check if x is an sequence of numeric types (int or float).
+    Check if x is an sequence of numeric types (int, float, or bool).
     """
     return isinstance(x, Sequence) and not isinstance(x, (str, bytes))
 
@@ -396,7 +390,7 @@ def _is_integer(x) -> TypeGuard[int]:
     """
     Check if x is an integer or an sequence of integers.
     """
-    return isinstance(x, (int, )) and not isinstance(x, bool) 
+    return isinstance(x, int) and not isinstance(x, bool) 
 
 def _is_positive_integer(x) -> TypeGuard[int]:
     """
