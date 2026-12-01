@@ -308,16 +308,16 @@ def _process_mass_matrix(
             raise ValueError("Either mass or n_verts must be provided.")
         else:
             warn("Mass matrix not provided; assuming that area at each vertex is 1", UserWarning)
-            output = csc_matrix(diags(np.ones(n_verts, dtype=dtype)))
+            output = csc_matrix(diags(np.ones(n_verts)), dtype=dtype)
 
     elif mass.ndim == 2 and mass.shape is not None: # appease: pyright 
         if mass.shape[0] != mass.shape[1]:
             raise ValueError(f"2D mass matrix must be square; got shape {mass.shape}.")
-        output = csc_matrix(mass)
+        output = csc_matrix(mass, dtype=dtype)
 
     elif isinstance(mass, np.ndarray):
         if mass.ndim == 1:
-            output = csc_matrix(diags(mass))
+            output = csc_matrix(diags(mass), dtype=dtype)
         else: 
             raise ValueError(f"Dense mass matrix has invalid ndim: {mass.shape} (should be 1D or 2D).")
 
@@ -331,6 +331,8 @@ def _process_mass_matrix(
     if n_verts is not None and output.shape != (n_verts, n_verts):
         raise ValueError(f"Mass matrix has invalid shape: {output.shape} (should be ({n_verts}, "
                          f"{n_verts})).")
+    if dtype is not None:
+        assert output.dtype == dtype, f"Mass matrix has incorrect dtype: {output.dtype} (should be {dtype})."
 
     return output
 
