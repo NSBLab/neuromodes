@@ -18,7 +18,6 @@ from neuromodes.stats import (
     pdistw,
     sigmoid_rescale,
     solvew,
-    ssqw,
     stdw,
     varw,
     vecnormw,
@@ -199,12 +198,12 @@ class TestEye2D:
                                                "be the same as unweighted dot product."
     def test_ssqw_eye(self, random_2d):
         X, _, eye, noneye = random_2d
-        ssq_w = ssqw(X, mass=eye)
+        ssq_w = dotw(X, mass=eye)
         ssq_u = np.sum(X**2, axis=0)
         assert np.allclose(ssq_w, ssq_u), "Sum of squares with identity mass should be the same " \
                                           "as unweighted sum of squares."
         
-        ssq_wn = ssqw(X, mass=noneye)
+        ssq_wn = dotw(X, mass=noneye)
         assert not np.allclose(ssq_wn, ssq_w), "Sum of squares with non-identity mass should not " \
                                                "be the same as unweighted sum of squares."
         
@@ -358,7 +357,7 @@ class TestEye1D:
     def test_ssqw_1d(self, random_2d):
         X, _, eye, _ = random_2d
         x_1d = X[:, 0]
-        ssq_w = ssqw(x_1d, mass=eye)
+        ssq_w = dotw(x_1d, mass=eye)
         ssq_u = np.sum(x_1d**2)
         assert np.allclose(ssq_w, ssq_u), "Ssqw with 1D input should match sum of squares."
     
@@ -468,7 +467,7 @@ class TestLumped2D:
     @pytest.mark.parametrize('keepdims', [True, False])
     def test_ssqw_noneye(self, random_2d, keepdims):
         X, _, _, noneye = random_2d
-        ssq_w = ssqw(X, mass=noneye, keepdims=keepdims)
+        ssq_w = dotw(X, mass=noneye, keepdims=keepdims)
         ssq_u = np.sum(X * (noneye @ X), axis=0, keepdims=keepdims)
         np.testing.assert_allclose(ssq_w, ssq_u)
 
@@ -542,7 +541,7 @@ class TestConsistent3D:
 
     def test_ssqw_nd(self, random_3d):
         X, _, mass, _ = random_3d
-        ssq_w = ssqw(X, mass=mass)
+        ssq_w = dotw(X, mass=mass)
         expected = np.einsum('ijk,il,ljk->jk', X, mass, X)
         np.testing.assert_allclose(ssq_w, expected)
 
@@ -640,7 +639,8 @@ def test_sigmoid_rescale():
 
 class TestParcellate:
     @pytest.fixture(scope='class')
-    def parcellation(self, random_2d):
+    @classmethod
+    def parcellation(cls, random_2d):
         n_verts = random_2d[0].shape[0]
         parc = np.zeros(n_verts, dtype=int)
         parc[n_verts//3:] = 1
