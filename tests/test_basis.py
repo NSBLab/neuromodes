@@ -85,7 +85,7 @@ class TestRandomMaps:
     @pytest.mark.parametrize("method", ['project', 'regress'])
     @pytest.mark.parametrize("data_shape", DATA_SHAPES)
     def test_none(self, solver, data_shape, method):
-        weights = np.random.default_rng(0).standard_normal((solver.n_modes,) + data_shape)
+        weights = np.random.default_rng().standard_normal((solver.n_modes,) + data_shape)
         data = _multiply_nd(solver.emodes, weights)
 
         coeffs = decompose(data, solver.emodes, mass=solver.mass, method=method)
