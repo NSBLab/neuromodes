@@ -63,7 +63,7 @@ def decompose(
 	method: _DecompositionKind = ...,
 	*,
     mass: csc_matrix | None = ...,
-	mode_counts: None = ...,
+	mode_counts: int | Sequence[int] | None = ...,
 	mode_ids: Sequence[int]
 ) -> NDArray[np.floating]: ...
 
@@ -75,7 +75,7 @@ def decompose(
 	method: _DecompositionKind = ...,
 	*,
     mass: csc_matrix | None = ...,
-	mode_counts: None = ...,
+	mode_counts: int | Sequence[int] | None = ...,
 	mode_ids: Sequence[Sequence[int]]
 ) -> list[NDArray[np.floating]]: ...
 
@@ -176,16 +176,16 @@ def decompose(
 def reconstruct(
     coeffs: NDArray[np.floating],
     emodes: NDArray[np.floating],
-    mode_counts: ModeCountInput | None = ...,
-    mode_ids: ModeIdInput | None = ...,
+    mode_counts: int | None = ...,
+    mode_ids: Sequence[int] | None = ...,
 ) -> NDArray[np.floating]: ...
 
 @overload
 def reconstruct(
     coeffs: list[NDArray[np.floating]],
     emodes: NDArray[np.floating],
-    mode_counts: ModeCountInput | None = ...,
-    mode_ids: ModeIdInput | None = ...,
+    mode_counts: Sequence[int] | None = ...,
+    mode_ids: Sequence[Sequence[int]] | None = ...,
 ) -> list[NDArray[np.floating]]: ...
 
 def reconstruct(
