@@ -33,8 +33,8 @@ def sim_nft_waves(
     gamma: float = 116.0,
     method: _PDEKind = "fourier",
     mass: csc_matrix | None = None,
-    mode_counts: int | Sequence[int] | None = None, 
-    mode_ids: Sequence[int] | Sequence[Sequence[int]] | None = None,
+    mode_counts: int | None = None, # this function does not (presently) support parallelization across n_modes
+    mode_ids: Sequence[int] | None = None,
     stiffness: csc_matrix | None = None, # only used for FEM
     n_jobs: int = 1, # only used for FEM
     verbose: int = 0 # only used for FEM
@@ -137,7 +137,7 @@ def sim_nft_waves(
         activity in the cerebral cortex. Physical Review E. https://doi.org/10.1103/physreve.56.826
     """
     # Check inputs
-    n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, ext_input=ext_input)
+    n_verts = _check_n_verts(emodes=emodes, stiffness=stiffness, ext_input=ext_input)
     mass = _process_mass_matrix(mass, n_verts)
 
     if r <= 0:
@@ -157,17 +157,15 @@ def sim_nft_waves(
     elif method in ['fourier', 'ode']:
         if emodes is None or evals is None:
             raise ValueError(f"emodes and evals must be provided for {method} method.")
-        n_modes =_check_n_modes(emodes=emodes, evals=evals)
-        mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
-        if not squeeze_output:
-            raise NotImplementedError("Multiple mode_counts/mode_ids are not supported for wave simulation.")
-        mode_ids = mode_ids[0]
+        # need to check n_modes and get mids in this func as both emodes and evals are used
+        n_modes = _check_n_modes(emodes=emodes, evals=evals)
+        mids = _process_mode_ids(mode_counts, mode_ids, n_modes)[0][0]
 
         # Main for Fourier or ODE
-        input_coeffs = decompose(ext_input, emodes, mass=mass, mode_ids=mode_ids)
         _model_wave = _model_wave_fourier if method == 'fourier' else _model_wave_ode
-        activity_coeffs = _model_wave(input_coeffs, dt, r, gamma, evals)
-        return reconstruct(activity_coeffs, emodes, mode_ids=mode_ids)
+        input_coeffs = decompose(ext_input, emodes, mass=mass, mode_ids=mids)
+        activity_coeffs = _model_wave(input_coeffs, dt, r, gamma, evals[mids])
+        return reconstruct(activity_coeffs, emodes, mode_ids=mids)
     
     else: 
         raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
@@ -182,8 +180,8 @@ def balloon_model(
     emodes: NDArray[np.floating],
     method: _PDEKind = "fourier",
     mass: csc_matrix | None = None,
-    mode_counts: int | Sequence[int] | None = None,
-    mode_ids: Sequence[int] | Sequence[Sequence[int]] | None = None,
+    mode_counts: int | None = None, # this function does not (presently) support parallelization across n_modes
+    mode_ids: Sequence[int] | None = None,
     **params
 ) -> NDArray[np.floating]:
     """
@@ -232,12 +230,8 @@ def balloon_model(
     # Check inputs
     n_verts = _check_n_verts(emodes=emodes, activity=activity)
     mass = _process_mass_matrix(mass, n_verts)
-
-    n_modes = _check_n_modes(emodes=emodes)
-    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
-    if not squeeze_output:
-        raise NotImplementedError("Multiple mode_counts/mode_ids are not supported for balloon model simulation.")
-    mode_ids = mode_ids[0]
+    # don't need to do n_mode checks in this func as it has no evals
+    # (needful is done inside decompose/reconstruct)
 
     if dt <= 0:
         raise ValueError("dt must be positive.")
@@ -248,10 +242,10 @@ def balloon_model(
             raise ValueError(f"Parameter '{param_name}' must be a positive number.")
 
     # Main
-    activity_coeffs = decompose(activity, emodes, mass=mass, mode_ids=mode_ids)
     _model_balloon = _model_balloon_fourier if method == 'fourier' else _model_balloon_ode
+    activity_coeffs = decompose(activity, emodes, mass=mass, mode_counts=mode_counts, mode_ids=mode_ids)
     bold_coeffs = _model_balloon(activity_coeffs, dt, **params)
-    return reconstruct(bold_coeffs, emodes, mode_ids=mode_ids)
+    return reconstruct(bold_coeffs, emodes, mode_counts=mode_counts, mode_ids=mode_ids)
 
 def _gen_noise(
     n_verts: int,
@@ -680,8 +674,8 @@ def _analytical_fc(
     emodes: NDArray[np.floating],
     evals: NDArray[np.floating],
     r: float, 
-    mode_counts: int | Sequence[int] | None = None,
-    mode_ids: Sequence[int] | Sequence[Sequence[int]] | None = None
+    mode_counts: int | None = None, # this function does not (presently) support parallelization across n_modes
+    mode_ids: Sequence[int] | None = None
 ) -> NDArray[np.floating]:
     """
     Calculate the analytical FC for the wave model under white noise input.
@@ -701,13 +695,10 @@ def _analytical_fc(
         Analytical FC matrix of shape ``(n_verts, n_verts)``.
     """
     n_modes = _check_n_modes(emodes=emodes, evals=evals)
-    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
-    if not squeeze_output:
-        raise NotImplementedError("Multiple mode_counts/mode_ids are not supported for analytical FC.")
-    mode_ids = mode_ids[0]
+    mids = _process_mode_ids(mode_counts, mode_ids, n_modes)[0][0]
 
-    emodes = emodes[:, mode_ids]
-    evals = evals[mode_ids]
+    evals = evals[mids]
+    emodes = emodes[:, mids]
     mode_vars = 1.0 / (1 + r**2 * evals)
     cov = emodes @ (mode_vars[:, np.newaxis] * emodes.T)
     diag = np.sqrt(np.diag(cov))
