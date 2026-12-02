@@ -329,6 +329,7 @@ def test_sigmoid_rescale():
 
 class TestParcellate:
     @pytest.fixture(scope='class')
+    @classmethod
     def parcellation(self, random_data):
         n_verts = random_data[0].shape[0]
         parc = np.zeros(n_verts, dtype=int)
