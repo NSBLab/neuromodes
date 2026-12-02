@@ -12,6 +12,7 @@ import numpy as np
 from lapy import Solver, TetMesh, TriaMesh
 
 from neuromodes.mesh import EmptyMaskError, check_surf, check_vol, mask_mesh
+from neuromodes.validation import _is_integer, _is_integer_sequence
 
 if TYPE_CHECKING:
     from numpy.random import Generator
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 
 def make_parcellation(
     geometry: TriaMesh | TetMesh,
-    n_parcels: int | Sequence[int, np.integer],
+    n_parcels: int | Sequence[int],
     check_geometry: bool = True,
     # TODO: consider adding repair="remesh", if it's meaningfully different and not too slow
     # e.g., when an unreferenced vertex appears, add supporting vertices to the mesh where the
@@ -87,9 +88,9 @@ def make_parcellation(
     if repair not in (None, "nearest"):
         raise TypeError(f"repair must be None or 'nearest', got '{repair}'")
 
-    scalar_request = isinstance(n_parcels, (int, np.integer))
-    n_parcels = np.atleast_1d(n_parcels)
-    if not all(isinstance(val, (int, np.integer)) for val in n_parcels):
+    if (scalar_request := _is_integer(n_parcels)): 
+        n_parcels = [n_parcels]
+    elif not _is_integer_sequence(n_parcels):
         raise TypeError("n_parcels must be an integer or a sequence of integers")
     if any(val < 1 or val > n_verts for val in n_parcels):
         raise ValueError(f"n_parcels must be in the range [1, n_verts = {n_verts}]")
