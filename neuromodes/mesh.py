@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 MeshT = TypeVar("MeshT", TriaMesh, TetMesh)
 
-class EmptyMaskError(Exception):
+class EmptyMaskError(ValueError):
     """Raised when a mask does not retain any complete cell in a mesh."""
 
 def is_vol(
