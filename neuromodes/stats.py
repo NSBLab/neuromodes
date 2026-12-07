@@ -616,11 +616,12 @@ def parcellate(
     parc_mat = _create_parcellation_matrix(parcellation)
 
     # Parcellate data u via parcellation matrix P and mass matrix M:
-    # 'sum' -> x = PᵀMu
-    # 'mean' -> x = (PᵀMP)⁻¹PᵀMu (least-squares minimiser for unparcellation Px ≈ u)
-    parc_data = (gramw(parc_mat, data, mass=mass) if method == 'sum'
-                 else lstsqw(parc_mat, data, mass=mass)[0])
-    return parc_data[:, 0] if data.ndim == 1 else parc_data
+    if method == 'sum':
+        # x = PᵀMu
+        return gramw(parc_mat, data, mass=mass)
+
+    # x = (PᵀMP)⁻¹PᵀMu (least-squares minimiser for Px ≈ u)
+    return lstsqw(parc_mat, data, mass=mass)[0][:, (0 if data.ndim == 1 else slice(None))]
 
 # TODO add support for passing through parcellation matrix without modification
 # TODO add support for dtypes
