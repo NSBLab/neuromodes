@@ -109,13 +109,18 @@ def make_parcellation(
     # Initialise the heap with the first split
     evals, emodes = Solver(geometry).eigs(2, rng=seed)
     counter = count() # Tiebreaker for equal evals
-    heap = [(evals[1], next(counter), emodes[:, 1] >= 0, np.ones(n_verts, dtype=bool))]
+    iteration = 0
+    heap = [(iteration, evals[1], next(counter), emodes[:, 1] >= 0, np.ones(n_verts, dtype=bool))]
 
     # Split parcel with lowest eigenvalue until we reach the largest requested parcel count
     leaf_masks = []
     for parcel_count in range(2, n_parcels_set[-1] + 1):
+        # calculate hierarchy level 2^n
+        if parcel_count >= 2**(iteration + 1):
+            iteration += 1
+
         # TODO: consider a multiple connected components approach for potential speedup
-        _split_parcel(geometry, leaf_masks, heap, counter, seed)
+        _split_parcel(geometry, leaf_masks, heap, iteration, counter, seed)
 
         if parcel_count in n_parcels_set:
             # Use the current masks to create the parcellation
@@ -141,6 +146,7 @@ def _split_parcel(
     geometry: TriaMesh | TetMesh,
     leaf_masks: list[NDArray[np.bool_]],
     heap: list,
+    iteration: int,
     counter: count,
     seed: int | Generator | None,
 ) -> None:
@@ -158,15 +164,17 @@ def _split_parcel(
     leaf_masks: list
         List of small terminated parcel masks (leaf nodes in the hierarchy).
     heap: list
-        List of tuples (eigenvalue, tiebreaker, eigenmode_sign, mask) representing the current state
-        of the hierarchy.
+        List of tuples (iteration, eigenvalue, tiebreaker, eigenmode_sign, mask) representing the
+        current state of the hierarchy.
+    iteration: int
+        Current iteration of the hierarchy.
     counter: count
         A counter to break ties in the heap (degenerate eigenvalues).
     seed: int | Generator | None
         Random seed for reproducibility.
     """
-    # Get parcel with lowest eigenvalue
-    emode2_ispos, parent_mask = heappop(heap)[2:]
+    # Get parcel with lowest iteration (for ties use lowest eigenvalue, then arbitrary counter)
+    iteration, _, _, emode2_ispos, parent_mask = heappop(heap)
 
     # Create two child masks using the emode2 sign
     empty_mask = np.zeros(geometry.v.shape[0], dtype=bool)
@@ -188,7 +196,7 @@ def _split_parcel(
         child_mask = empty_mask.copy()
         child_mask[mapping] = True
 
-        heappush(heap, (evals[1], next(counter), emodes[:, 1] >= 0, child_mask))
+        heappush(heap, (iteration + 1, evals[1], next(counter), emodes[:, 1] >= 0, child_mask))
 
 def _fill_omitted_vertices(
     geometry: TriaMesh | TetMesh,

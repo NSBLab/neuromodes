@@ -30,7 +30,7 @@ volumes = [
     for hemi in ("L",)
 ]
 
-n_parcels = 32
+n_parcels = 30
 seed = 0
 
 def _assert_valid_parcellation(geometry, parcellation, n_parcels):
@@ -191,17 +191,6 @@ def test_make_parcellation_hierarchy(repair):
     assert _ari(parcellations[:, 0], _ds(parcellations[:, 1], 2)) == 1.0
     assert _ari(parcellations[:, 1], _ds(parcellations[:, 2], 2)) == 1.0
     assert _ari(parcellations[:, 0], _ds(parcellations[:, 2], 4)) == 1.0
-
-    # Check that all boundaries of parc2 are in parc4/parc8, and all of parc4 are in parc8
-    # parc2_boundaries = _boundary_edges(geometry, parcellations[:, 0])
-    # parc4_boundaries = _boundary_edges(geometry, parcellations[:, 1])
-    # parc8_boundaries = _boundary_edges(geometry, parcellations[:, 2])
-
-    # parc4_valid = parcellations[:, 1] != -1
-    # parc8_valid = parcellations[:, 2] != -1
-    
-    # assert {edge for edge in parc2_boundaries if parc4_valid[list(edge)].all()} <= parc4_boundaries
-    # assert {edge for edge in parc4_boundaries if parc8_valid[list(edge)].all()} <= parc8_boundaries
 
 def test_make_parcellation_repair():
     surf, medmask = fetch_example_surf(res="4k")
