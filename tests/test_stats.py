@@ -5,7 +5,10 @@ from scipy.sparse import issparse
 from scipy.spatial.distance import cdist, pdist
 from scipy.stats import zscore
 
+from neuromodes import EigenSolver
+from neuromodes.io import fetch_example_surf
 from neuromodes.stats import (
+    _mult_by_cholesky,
     _pad_dims_right,
     cdistw,
     covw,
@@ -302,7 +305,7 @@ class TestEye2D:
         solve_u = np.linalg.solve(X.T @ X, X.T @ Y)
         assert np.allclose(solve_w, solve_u), "Solve with identity mass should be the same as " \
                                               "unweighted solve."
-        
+
         solve_wn = solvew(X, Y, mass=noneye)
         assert not np.allclose(solve_wn, solve_w), "Solve with non-identity mass should not be " \
                                                    "the same as unweighted solve."
@@ -426,7 +429,7 @@ class TestEye1D:
         y_1d = Y[:, 0]
         # solvew expects 2D, so reshape 1D to (n, 1)
         solve_w = solvew(x_1d[:, np.newaxis], y_1d[:, np.newaxis], mass=eye)
-        solve_u = np.linalg.solve(x_1d[:, np.newaxis].T @ x_1d[:, np.newaxis], 
+        solve_u = np.linalg.solve(x_1d[:, np.newaxis].T @ x_1d[:, np.newaxis],
                                   x_1d[:, np.newaxis].T @ y_1d[:, np.newaxis])
         assert np.allclose(solve_w, solve_u), "Solvew with 1D input should match unweighted solve."
 
@@ -723,3 +726,78 @@ class TestParcellate:
     # TODO: add something similar to MGH's example where a simple function is irregularly sampled
     # but accounted for by the mass matrix, and check that parcellation recovers the expected values
     # in each parcel.
+
+@pytest.fixture(scope='module')
+def solver():
+    surf, medmask = fetch_example_surf(res='4k')
+    return EigenSolver(surf, medmask)
+
+def test_mult_by_cholesky(solver):
+    n_maps = 3
+
+    # generate random maps
+    maps = np.random.default_rng(0).standard_normal(size=(solver.n_verts, n_maps))
+
+    # mass-weight maps
+    maps_M = solver.mass @ maps
+
+    # mass-weight maps via Cholesky
+    maps_LT = _mult_by_cholesky(maps, solver.mass, transpose=True)
+    maps_LLT = _mult_by_cholesky(maps_LT, solver.mass, transpose=False)
+
+    assert np.allclose(maps_LLT, maps_M, atol=1e-20), \
+        "Mult by Cholesky should satisfy L @ L.T @ maps = mass @ maps"
+
+    # verify that consistent mass != L^T L
+    maps_L = _mult_by_cholesky(maps, solver.mass, transpose=False)
+    maps_LTL = _mult_by_cholesky(maps_L, solver.mass, transpose=True)
+
+    assert not np.allclose(maps_LTL, maps_M, atol=1e-3), \
+        "Mult by Cholesky should not satisfy L.T @ L @ maps = mass @ maps for consistent mass"
+
+    # use lumped mass
+    solver.compute_lbo(lump=True)
+    maps_M_l = solver.mass @ maps
+    maps_LTL_l = _mult_by_cholesky(
+        _mult_by_cholesky(maps, solver.mass, transpose=False),
+        solver.mass,
+        transpose=True
+        )
+
+    # verify that lumped mass = L^T L = L L^T
+    assert np.allclose(maps_LTL_l, maps_M_l, atol=1e-20), \
+        "Mult by Cholesky should satisfy L.T @ L @ maps = mass @ maps for lumped mass"
+
+def test_lstsqw_consistent_mass(solver):
+    n_maps = 3
+    # ensure that the solver has consistent mass
+    solver.compute_lbo(lump=False)
+
+    # generate random maps
+    maps = np.random.default_rng(0).standard_normal(size=(solver.n_verts, n_maps))
+
+    # generate random target maps
+    targets = np.random.default_rng(1).standard_normal(size=(solver.n_verts, n_maps))
+
+    # solve least squares with consistent mass
+    coeffs = lstsqw(maps, targets, mass=solver.mass)[0]
+
+    # check that it solves the normal equations: a.T @ mass @ a @ x = a.T @ mass @ b
+    lhs = maps.T @ solver.mass @ maps @ coeffs
+    rhs = maps.T @ solver.mass @ targets
+
+    assert np.allclose(lhs, rhs, atol=1e-20), \
+        "Lstsqw with consistent mass should solve the normal equations: a.T @ mass @ a @ x = a.T @ mass @ b"
+
+    # check that coeffs differs when mass is lumped
+    solver.compute_lbo(lump=True)
+    coeffs_lumped = lstsqw(maps, targets, mass=solver.mass)[0]
+    assert not np.allclose(coeffs, coeffs_lumped, atol=1e-3), \
+        "Lstsqw with lumped mass should produce different coefficients than consistent mass."
+
+def test_mult_by_cholesky_non_spd():
+    # create a symmetric indefinite scipy csc matrix
+    A = sparse.csc_matrix([[1, 2], [2, 1]])
+    data = np.random.default_rng(0).standard_normal(size=(2, 3))
+    with pytest.warns(RuntimeWarning, match="invalid value encountered in sqrt"):
+        _mult_by_cholesky(data, A)

@@ -4,14 +4,23 @@ Module for computing geometric eigenmodes of brain structures from surface and v
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, overload
+from dataclasses import dataclass
+from importlib.metadata import version
+from typing import TYPE_CHECKING, cast, overload
 from warnings import warn
 
+import h5py
 import numpy as np
 from lapy import Solver, TetMesh, TriaMesh
 from scipy.sparse import csc_matrix
 
-from neuromodes.io import read_surf, read_vol
+from neuromodes.io import (
+    _read_csc_from_h5,
+    _read_nparray_from_h5,
+    _write_csc_to_h5,
+    read_surf,
+    read_vol,
+)
 from neuromodes.mesh import check_geometry, is_surf, is_vol, mask_geometry
 from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
@@ -99,6 +108,7 @@ class EigenSolver(Solver):
         self._emodes = None
         self._evals = None
         self._n_modes = None
+        self._solve_config = None
 
     @property
     def lump(self) -> bool:
@@ -258,6 +268,7 @@ class EigenSolver(Solver):
             self._emodes = None
             self._evals = None
             self._n_modes = None
+            self._solve_config = None
             if hetero is not None:
                 hetero = np.asarray_chkfinite(hetero)
                 if hetero.shape != (self.n_verts,):
@@ -269,6 +280,7 @@ class EigenSolver(Solver):
             self._emodes = None
             self._evals = None
             self._n_modes = None
+            self._solve_config = None
             self._lump = lump
 
         # Compute LBO as mass and stiffness matrices
@@ -314,7 +326,7 @@ class EigenSolver(Solver):
         set_emode1: bool = True,
         align_emodes: bool = True,
         sigma: float = -0.01, # EASIEST way is to hard-code this to LaPy default (2026/03)
-        seed: int | Generator | None = 0, 
+        seed: int | Generator | None = None, 
         v0: NDArray[np.floating] | None = None
     ) -> EigenSolver:
         """
@@ -408,7 +420,177 @@ class EigenSolver(Solver):
         self._n_modes = n_modes  # Nicety
         self._evals = evals
         self._emodes = emodes
+        self._solve_config = {
+            "set_emode1": set_emode1,
+            "align_emodes": align_emodes,
+            "sigma": sigma,
+            "_is_seed_generator": isinstance(seed, np.random.Generator),
+        }
+        if isinstance(seed, (int, np.integer)):
+            self._solve_config["seed"] = int(seed)
+        if v0 is not None:
+            self._solve_config["v0"] = v0.copy()
         return self
+
+    # TODO P5 users can add their own attrs kwargs and dataset kwargs?
+    # TODO P5 consider if (more) options need to be considered when writing to HDF5
+    # TODO P1 check if cholmod removed
+    def write_h5(
+        self,
+        path: str | Path,
+        n_modes: int | None = None,
+        mode: Literal["w", "x", "w-"] = "x",
+    ) -> None:
+        """
+        Write the ``EigenSolver`` object to an HDF5 file.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            Path to the output HDF5 file.
+        n_modes : int or None, optional
+            The number of modes to include in the output. If ``None``, all solved modes are
+            included.
+        mode : {'w', 'x', 'w-'}, optional
+            The mode in which to open the file. Default is ``'x'`` (exclusive creation).
+
+        Raises
+        ------
+        ValueError
+            If ``n_modes`` is negative or greater than the number of solved modes.
+        """
+        if n_modes is not None and (n_modes < 0 or n_modes > self.n_modes):
+            raise ValueError("n_modes must be an integer in the range [0, self.n_modes = "
+                             f"{self.n_modes}], or None to save all modes.")
+
+        with h5py.File(path, mode) as f:
+            f.create_dataset('geometry/vertices', data=self.geometry.v)
+            f.create_dataset('geometry/cells', data=self.geometry.t)
+            if self.mask is not None:
+                f.create_dataset('mask', data=self.mask)
+            if self.hetero is not None:
+                f.create_dataset('hetero', data=self.hetero)
+
+            if self._n_modes is not None and n_modes != 0:
+                f.create_dataset('emodes', data=self.emodes[:, :n_modes])
+                f.create_dataset('evals', data=self.evals[:n_modes])
+                f.attrs['n_modes'] = self.n_modes if n_modes is None else n_modes
+
+            if self._solve_config is not None:
+                if self._solve_config["_is_seed_generator"]:
+                    # Saving and reading a Generator is not straightforward
+                    # TODO: consider using the generator to reconstruct v0, then save that instead
+                    warn(
+                        "The last solve() call used a numpy.random.Generator as the seed. This "
+                        "will not be saved in the HDF5 file. Consider using an integer seed "
+                        "instead (or setting v0).",
+                        UserWarning
+                        )
+
+                config = f.create_group("solve_config")
+                for key in ("set_emode1", "align_emodes", "sigma", "seed"):
+                    if key in self._solve_config:
+                        config.attrs[key] = self._solve_config[key]
+                if "v0" in self._solve_config:
+                    config.create_dataset("v0", data=self._solve_config["v0"])
+
+            _write_csc_to_h5(f, "mass", self.mass)
+            _write_csc_to_h5(f, "stiffness", self.stiffness)
+
+            f.attrs['lump'] = self.lump
+            f.attrs['use_cholmod'] = self.use_cholmod
+            f.attrs['n_verts'] = self.n_verts
+
+            f.attrs['datetime'] = str(np.datetime64('now'))
+            f.attrs['neuromodes'] = version('neuromodes')
+
+    @classmethod
+    def read_h5(
+        cls,
+        path: str | Path,
+        n_modes: int | None = None,
+    ) -> EigenSolver:
+        """
+        Read an ``EigenSolver`` object from an HDF5 file.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            Path to the input HDF5 file.
+        n_modes : int or None, optional
+            The number of modes to load. If ``None``, all saved modes are loaded.
+
+        Returns
+        -------
+        EigenSolver
+            The ``EigenSolver`` instance.
+
+        Raises
+        ------
+        ValueError
+            If ``n_modes`` is negative.
+        ValueError
+            If ``n_modes`` is greater than the number of saved modes in the file.
+        """
+        if n_modes is not None and n_modes < 0:
+            raise ValueError("n_modes must be a non-negative integer or None to load all modes.")
+
+        with h5py.File(path, "r") as f:
+            geometry = {
+                "vertices": _read_nparray_from_h5(f, "geometry/vertices"),
+                "cells": _read_nparray_from_h5(f, "geometry/cells"),
+            }
+            mask = _read_nparray_from_h5(f, "mask") if "mask" in f else None
+
+            lump = bool(f.attrs['lump'])
+            hetero = _read_nparray_from_h5(f, 'hetero') if 'hetero' in f else None
+            use_cholmod = bool(f.attrs['use_cholmod'])
+            n_verts = cast(int, f.attrs['n_verts'])
+
+            if "solve_config" in f:
+                config_attrs = f["solve_config"].attrs
+                solve_config = {"_is_seed_generator": False}
+                solve_config["set_emode1"] = bool(config_attrs["set_emode1"])
+                solve_config["align_emodes"] = bool(config_attrs["align_emodes"])
+                solve_config["sigma"] = float(config_attrs["sigma"])
+                if "seed" in config_attrs:
+                    solve_config["seed"] = int(config_attrs["seed"])
+                if "v0" in f["solve_config"]:
+                    solve_config["v0"] = _read_nparray_from_h5(f, "solve_config/v0")
+            else:
+                solve_config = None
+
+            if "n_modes" in f.attrs and "emodes" in f and (n_modes is None or n_modes != 0):
+                emodes = _read_nparray_from_h5(f, "emodes", (slice(None), slice(None, n_modes)))
+                evals = _read_nparray_from_h5(f, "evals", slice(None, n_modes))
+                n_modes = emodes.shape[1]
+            elif n_modes in (None, 0):
+                emodes = None
+                evals = None
+                n_modes = None
+            else:
+                raise ValueError(
+                    f"No modes were saved, but n_modes={n_modes} were requested. "
+                    "No modes can be loaded."
+                )
+
+            mass = _read_csc_from_h5(f, "mass")
+            stiffness = _read_csc_from_h5(f, "stiffness")
+
+        solver = cls(geometry)
+        # manually set other things
+        solver.mask = mask
+        solver.n_verts = n_verts
+        solver.use_cholmod = use_cholmod
+        solver._n_modes = n_modes
+        solver._mass = mass
+        solver._stiffness = stiffness
+        solver._lump = lump
+        solver._hetero = hetero
+        solver._emodes = emodes
+        solver._evals = evals
+        solver._solve_config = solve_config
+        return solver
         
     # 1. mode_counts is None or int -> Single Array 
     @overload

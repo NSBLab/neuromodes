@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
-from scipy.sparse import csc_matrix, issparse
+from scipy.sparse import csc_matrix, diags, issparse
+from scipy.sparse.linalg import splu
 from scipy.spatial.distance import cdist as scipy_cdist
 from scipy.spatial.distance import squareform as scipy_squareform
 
@@ -281,7 +282,7 @@ def meanw(
     keepdims: bool = False
 ) -> NDArray[np.floating]:
     """
-    Area-weighted mean of each brain map, equivalent to ``sum(mass @ data) / mass.sum()``.
+    Area-weighted mean of each brain map, equivalent to ``sum(mass @ data) / sum(mass)``.
 
     Parameters
     ----------
@@ -329,9 +330,10 @@ def varw(
     keepdims: bool = False
 ) -> NDArray[np.floating]:
     """
-    Mass-weighted variance of each brain map, equivalent to ``sum((data - mean) * (mass @ (data -
-    mean))) / mass.sum()``. Note that this function does not offer Bessel's correction, as mesh
-    vertices are not IID samples and maps typically display spatial autocorrelation.
+    Mass-weighted variance of each brain map, equivalent to ``sum((data - meanw(data, mass)) * (mass
+    @ (data - meanw(data, mass)))) / mass.sum()``. Note that this function does not offer Bessel's
+    correction, as mesh vertices are not IID samples and maps typically display spatial
+    autocorrelation.
 
     Parameters
     ----------
@@ -372,8 +374,8 @@ def momentw(
     order : int
         The order of the moment to compute.
     keepdims : bool, optional
-        If ``True``, the output will have the same number of dimensions as the input array. Default is
-        ``False``.
+        If ``True``, the output will have the same number of dimensions as the input array. Default
+        is ``False``.
 
     Returns
     -------
@@ -407,8 +409,8 @@ def stdw(
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
     keepdims : bool, optional
-        If ``True``, the output will have the same number of dimensions as the input array. Default is
-        ``False``.
+        If ``True``, the output will have the same number of dimensions as the input array. Default
+        is ``False``.
 
     Returns
     -------
@@ -441,7 +443,7 @@ def zscorew(
     return demeanw(data, mass) / stdw(data, mass, keepdims=True)
 
 def covw(
-    data: NDArray[np.floating],
+    data_a: NDArray[np.floating],
     data_b: NDArray[np.floating] | None = None,
     *,
     mass: csc_matrix | NDArray[np.floating] | None
@@ -451,7 +453,7 @@ def covw(
 
     Parameters
     ----------
-    data : array-like
+    data_a : array-like
         The first set of spatial maps, of shape ``(n_verts, n_maps)``.
     data_b : array-like, optional
         The second set of spatial maps, of shape ``(n_verts, n_maps_b)``. If not provided, the
@@ -474,7 +476,7 @@ def covw(
     Note that this function does not offer Bessel's correction, as mesh vertices are not IID samples
     and maps typically display spatial autocorrelation.
     """
-    a_dm = demeanw(data, mass)
+    a_dm = demeanw(data_a, mass)
     b_dm = demeanw(data_b, mass) if data_b is not None else a_dm
     gram = gramw(a_dm, b_dm, mass=mass)
     
@@ -616,16 +618,16 @@ def solvew(
     mass: csc_matrix | NDArray[np.floating] | None
 ) -> NDArray[np.floating]:
     """
-    Solves the weighted least squares problem using the normal equations ``(aᵀMa)x = aᵀMb``, where
-    ``M`` is the mass matrix. See https://en.wikipedia.org/wiki/Weighted_least_squares#Motivation
+    Solves the weighted least squares problem using the normal equations (aᵀMa)x = aᵀMb, where
+    M is the mass matrix. See https://en.wikipedia.org/wiki/Weighted_least_squares#Motivation
     for details. Consider instead using :func:`lstsqw` for a numerically stable approximation.
 
     Parameters
     ----------
     data_a : array-like
-        The first set of spatial maps, of shape ``(n_verts, n_maps_a)``.
+        The basis maps of shape ``(n_verts, n_maps_a)``.
     data_b : array-like
-        The second set of spatial maps, of shape ``(n_verts, n_maps_b)``.
+        The target maps of shape ``(n_verts, n_maps_b)``.
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
 
@@ -647,15 +649,16 @@ def lstsqw(
     rcond: float | None = None
 ) -> tuple[NDArray[np.floating], NDArray[np.floating], np.int32, NDArray[np.floating]]: 
     """
-    Solve the weighted least squares problem using the vertex areas (i.e., lumped mass matrix),
-    equivalent to the approximation ``(√(areas)a)x ≈ √(areas)b``.
+    Solve the linear system Ax = b, where A and b are sets of spatial maps (e.g., basis maps
+    and target maps, respectively), by minimising the mass-weighted squared L₂ norm 
+    (b-Ax)ᵀ M (b-Ax) (see Notes).
 
     Parameters
     ----------
     data_a : array-like
-        The first set of spatial maps, of shape ``(n_verts, n_maps_a)``.
+        The basis maps of shape ``(n_verts, n_maps_a)``.
     data_b : array-like
-        The second set of spatial maps, of shape ``(n_verts, n_maps_b)``.
+        The target maps of shape ``(n_verts, n_maps_b)``.
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
     rcond : float or None, optional
@@ -669,14 +672,42 @@ def lstsqw(
     np.ndarray
         Least-squares solution. Shape is ``(n_maps_a, n_maps_b)`` if ``data_b`` is 2D, or
         ``(n_maps_a,)`` if ``data_b`` is 1D.
+
+    Notes
+    -----
+    For discretized spatial maps, we want to minimize the mass-weighted L₂ norm. By leveraging the
+    Cholesky decomposition of the symmetric positive definite mass matrix (M = LLᵀ), we can
+    transform the mass-weighted norm into a typical Euclidean norm:
+    
+    ||b-Ax||₂²_mass = (b-Ax)ᵀM(b-Ax)
+                    = (b-Ax)ᵀLLᵀ(b-Ax)
+                    = (Lᵀ(b-Ax))ᵀ(Lᵀ(b-Ax))
+                    = ((Lᵀb)-(LᵀA)x)ᵀ((Lᵀb)-(LᵀA)x)
+                    = ||(Lᵀb)-(LᵀA)x||₂²_Euclidean
+    
+    The above tells us that we can still use a standard least squares solver if we simply scale the
+    data by Lᵀ. This is equivalent to using ``np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)`` but
+    is more efficient and numerically stable. Note that for lumped (diagonal) mass, L = Lᵀ = √M
+    (element-wise).
     """
     a, b = data_a, data_b
     n_verts = _check_n_verts(a=a, b=b, mass=mass)
     va = np.sqrt(_process_area_vector(mass, n_verts)) # (n_verts,)
 
-    aw = a * _pad_dims_right(va, a.ndim) 
-    bw = b * _pad_dims_right(va, b.ndim)
-    return np.linalg.lstsq(aw, bw, rcond=rcond)
+    # concatenate both data arrays for efficient Cholesky multiplication
+    if a.ndim == 1:
+        a = a[:, None]
+    if b.ndim == 1:
+        b = b[:, None]
+    ab = np.concatenate([a, b], axis=1)
+
+    # multiply and unpack
+    LT_ab = _mult_by_cholesky(ab, mass, transpose=True)
+    LT_a = LT_ab[:, :a.shape[1]]
+    LT_b = LT_ab[:, a.shape[1]:]
+
+    # Get results from standard least squares solver
+    return np.linalg.lstsq(LT_a, LT_b, rcond=rcond)
 
 def parcellate(
     data: csc_matrix | NDArray[np.floating],
@@ -775,3 +806,72 @@ def sigmoid_rescale(
         the human and non-human primate cortex. bioRxiv. https://doi.org/10.64898/2026.01.22.701178
     """
     return lower + (upper - lower) / (1 + np.exp(-steepness * (data - center)))
+
+def _mult_by_cholesky(
+    data: NDArray[np.floating],
+    matrix: spmatrix,
+    transpose: bool = False,
+) -> NDArray[np.floating]:
+    """
+    Multiplies ``data`` by a Cholesky-derived square-root factor of the symmetric positive-definite
+    ``matrix`` (A), or by its transpose. For a non-diagonal matrix, a fill-reducing permutation P is
+    applied first. The permuted matrix is factorized as
+
+        P A Pᵀ = L Lᵀ,
+
+    where L is triangular. The factor applied in the original ordering is
+
+        F = Pᵀ L P,
+
+    so that A = F Fᵀ. Consequently, ``transpose=False`` applies F and ``transpose=True`` applies Fᵀ.
+    F is generally not triangular because of the permutation. For a diagonal matrix, F = Fᵀ =
+    sqrt(A), applied element-wise.
+
+    Parameters
+    ----------
+    data : array-like
+        The spatial maps, of shape ``(n_verts, n_maps)``.
+    matrix : spmatrix
+        The symmetric positive-definite matrix, of shape ``(n_verts, n_verts)``.
+    transpose : bool, optional
+        If ``True``, applies the transposed factor Fᵀ. Default is ``False``.
+
+    Returns
+    -------
+    np.ndarray
+        The transformed spatial maps, of shape ``(n_verts, n_maps)``.
+"""
+
+    # Diagonal matrix: F = Fᵀ = √A
+    diag = matrix.diagonal()
+    if matrix.nnz == np.count_nonzero(diag):
+        return data * np.sqrt(diag)[:, None]
+
+    # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ), and force
+    # diagonal pivots: PAPᵀ = L_lu U = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ.
+    lu = splu(
+        matrix,
+        permc_spec="MMD_AT_PLUS_A",
+        diag_pivot_thresh=0,
+        options={"SymmetricMode": True},
+    )
+
+    # Extract factors and permutation
+    U = lu.U
+    D = U.diagonal()
+    sqrt_D = np.sqrt(D)[:, None]
+    perm = lu.perm_c
+
+    # Permute and scale data
+    data_perm = np.empty_like(data)
+    data_perm[perm] = data
+
+    if transpose:
+        # Lᵀ = U/√D
+        data_perm_scaled = (U @ data_perm) / sqrt_D
+    else:
+        # L = Uᵀ/√D
+        data_perm_scaled = U.T @ (data_perm / sqrt_D)
+
+    # Reapply permutation to return to original order
+    return data_perm_scaled[perm]
