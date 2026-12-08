@@ -17,17 +17,17 @@ from scipy.interpolate import PchipInterpolator
 from scipy.sparse.linalg import eigsh, splu
 
 from neuromodes.basis import decompose
-from neuromodes.eigen import EigenData
-from neuromodes.stats import _mult_by_cholesky
+from neuromodes.stats import _mult_by_cholesky, _multiply_nd
+from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from typing import Literal
 
     from scipy.sparse import csc_matrix
 
-    from neuromodes.eigen import _CheckKind
     _PDEKind = Literal["fourier", "ode", "fem"]
 
+# TODO P3: add mode_counts
 def sim_nft_waves(
     emodes: NDArray[np.floating] | None,
     evals: NDArray[np.floating] | None,
@@ -42,7 +42,6 @@ def sim_nft_waves(
     speed_limits: tuple[float, float] | None = (0, 150),
     hetero: NDArray[np.floating] | None = None,
     fft_pad_tol: np.floating | Literal['nt'] = 1e-4,
-    checks: _CheckKind = True,
     seed: int | None = None,
     cache_input: bool = False,
     n_jobs: int = 1,
@@ -96,8 +95,6 @@ def sim_nft_waves(
         - the string ``'nt'``, which sets the number of padding timepoints to be equal to ``nt``.
         Default is ``1e-4``. For more details, see
         https://github.com/NSBLab/neuromodes/blob/main/docs/validation/waves_fourier_padding.ipynb.
-    checks : bool, optional
-        Whether to validate the input arguments. Default is ``True``.
     seed : int, optional
         Random seed for generating external input. Default is ``None``.
     cache_input : bool, optional
@@ -182,29 +179,15 @@ def sim_nft_waves(
     ..  [3] Robinson, P. A., et al. (1997). Propagation and stability of waves of electrical
         activity in the cerebral cortex. Physical Review E. https://doi.org/10.1103/physreve.56.826
     """
-    # Format / validate arguments
-    if checks is not False:
-        ved = EigenData(
-            emodes=emodes, evals=evals, mass=mass, stiffness=stiffness, 
-            hetero=hetero, data=ext_input, checks=checks
-            )
-        emodes, evals, mass, stiffness, ext_input, hetero = \
-            ved.emodes, ved.evals, ved.mass, ved.stiffness, ved.data, ved.hetero
-        
-    if emodes is not None: 
-        n_verts, n_modes = emodes.shape
-    elif stiffness is not None:
-        n_verts = stiffness.shape[0]
-    elif method == 'fem':
-        raise ValueError(f"mass and stiffness matrices must be provided for {method} method.")
-    else: 
-        raise ValueError(f"emodes must be provided for {method} method.")
-        
-    r = float(r)
-    gamma = float(gamma)
-    if r < 0:  # r=0 is allowed as a fringe case where vertices are treated as being uncoupled
-        raise ValueError("Parameter r must be non-negative.")
-    if gamma <= 0:  # to avoid division by zero
+
+    n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, hetero=hetero, ext_input=ext_input)
+    if n_verts is None: 
+        raise ValueError("Mass and stiffness matrices must be provided for fem method, "
+                         "or emodes and evals must be provided for fourier/ode methods.")
+
+    if r <= 0:
+        raise ValueError("Parameter r must be positive.")
+    if gamma <= 0:
         raise ValueError("Parameter gamma must be positive.")
     if dt <= 0:
         raise ValueError("dt must be positive.")
@@ -223,8 +206,6 @@ def sim_nft_waves(
                  f"outside the range of {speed_limits[0]}-{speed_limits[1]} m/s (calculated "
                  f"{calc_str} m/s). Consider changing these parameters to ensure physiologically "
                  "plausible wave speeds, or adjust speed_limits.")
-    if method not in ['fourier', 'ode', 'fem']:
-        raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
     if fft_pad_tol != 'nt' and (not isinstance(fft_pad_tol, (float))
                                 or fft_pad_tol <= 0 or fft_pad_tol > 1):
         raise ValueError("fft_pad_tol must be in the interval (0,1], or 'nt'.")
@@ -276,7 +257,6 @@ def sim_nft_waves(
                 warn("cache_input is ignored when seed is None.")
             gen_noise = _gen_noise
         if method == 'fem':
-            n_verts = stiffness.shape[0]
             # White noise in vertex space, pre-weighted by mass for wave PDE
             input_w = np.asarray(gen_noise(n_verts, nt, seed=seed, mass=mass))
         else:
@@ -284,21 +264,27 @@ def sim_nft_waves(
             input_coeffs = np.asarray(gen_noise(n_modes, nt, seed=seed))
     else: # not the nicest, but it makes pyright the happiest
         raise ValueError("Either nt or ext_input must be provided.")
-
-    # Non-modal FEM implementation
-    if method == 'fem':
-        if mass is None or stiffness is None:
-            raise ValueError("Mass and stiffness matrices must be provided when method is 'fem'.")
-        return _model_wave_fem(input_w, mass, stiffness, dt, r, gamma, fft_pad_tol, n_jobs, verbose)
     
-    # Standard modal implementation: pass decomposed input, then output reconstruction
-    if method == 'fourier':
-        activity_coeffs = _model_wave_fourier(input_coeffs, dt, r, gamma, evals, fft_pad_tol,
-                                              n_jobs)
-    else:
-        activity_coeffs = _model_wave_ode(input_coeffs, dt, r, gamma, evals)
+    if method == 'fem':
+        if mass is None or stiffness is None: # TODO P5 use _create_mass_matrix to make it optional
+            raise ValueError(f"Mass and stiffness matrices must be provided for {method} method.")
+        return _model_wave_fem(ext_input, dt=dt, r=r, gamma=gamma, mass=mass, stiffness=stiffness,
+                               n_jobs=n_jobs, verbose=verbose)
+    
+    elif method in ['fourier', 'ode']:
+        if emodes is None or evals is None:
+            raise ValueError(f"emodes and evals must be provided for {method} method.")
+        input_coeffs = decompose(ext_input, emodes, mass=mass)
+        _model_wave = _model_wave_fourier if method == 'fourier' else _model_wave_ode
+        activity_coeffs = _model_wave(input_coeffs, dt, r, gamma, evals)
+        return _multiply_nd(emodes, activity_coeffs)
+    
+    else: 
+        raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
 
-    return emodes @ activity_coeffs
+    # TODO: move decompose to `ext_input is not None` branch above, as white noise should be
+    # generated directly in modal space. In this case, `mass` would be optional.
+    
 
 def calc_nft_wave_speed(
     r: float,
@@ -500,7 +486,6 @@ def balloon_model(
     method: _PDEKind = "fourier",
     fft_pad_tol: np.floating | Literal['nt'] = 1e-4,
     mass: csc_matrix | None = None,
-    checks: _CheckKind = True,
     n_jobs: int = 1
 ) -> NDArray[np.floating]:
     """
@@ -553,8 +538,6 @@ def balloon_model(
     mass : array-like, optional
         The mass matrix of shape (n_verts, n_verts), used for the decomposition of activity. Default
         is ``None``, which uses the identity matrix.
-    checks : bool, optional
-        Whether to perform checks on the input arrays. Default is ``True``.
     n_jobs : int, optional
         Number of threads to use for speeding up computation when ``method`` is ``'fourier'``.
         Default is ``1``.
@@ -592,10 +575,8 @@ def balloon_model(
     ..  [2] Stephan, K. E., et al. (2007). Comparing hemodynamic models with DCM. NeuroImage.
         https://doi.org/10.1016/j.neuroimage.2007.07.040
     """
-    # Format / validate arguments
-    if checks is not False:
-        ved = EigenData(emodes=emodes, mass=mass, data=activity, checks=checks)
-        emodes, mass, activity = ved.emodes, ved.mass, ved.data
+    mass = _process_mass_matrix(mass, emodes.shape[0])
+    _check_n_verts(emodes=emodes, activity=activity, mass=mass)
 
     if np.isnan(activity).any():
         raise ValueError("activity contains NaN values, which are not allowed.")
@@ -618,9 +599,7 @@ def balloon_model(
              f"consider reducing dt to below {dt_nyquist:.4f}.")
 
     # Eigendecompose activity to get modal coefficients over time
-    # TODO: consider re-adding sim_nft_waves(..., return_bold=False) to avoid redundant
-    # decomposition/padding/fft/ifft/slicing/reconstruction
-    activity_coeffs = decompose(activity, emodes, mass=mass, checks=False)
+    activity_coeffs = decompose(activity, emodes, mass=mass)
 
     # Apply model to each mode's activity timeseries
     if method == 'fourier':
@@ -633,7 +612,7 @@ def balloon_model(
         )
 
     # Transform timeseries from modal coefficients back to vertex space
-    return emodes @ bold_coeffs
+    return _multiply_nd(emodes, bold_coeffs)
 
 def _gen_noise(
     n_samples: int,
