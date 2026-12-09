@@ -8,6 +8,7 @@ from neuromodes import EigenSolver
 from neuromodes.io import fetch_example_surf
 from neuromodes.stats import (
     _CholeskyFactor,
+    _lstsqw_sparse,
     cdistw,
     covw,
     demeanw,
@@ -486,13 +487,13 @@ def test_lstsqw_consistent_mass(solver):
     assert not np.allclose(coeffs, coeffs_lumped, atol=1e-3), \
         "lstsqw() with lumped mass should produce different coefficients than consistent mass."
 
-def test_lstsqw_sparse_basis(solver):
+def test_lstsqw_sparse(solver):
     rng = np.random.default_rng(0)
     basis = rng.standard_normal((solver.n_verts, 3))
     targets = rng.standard_normal((solver.n_verts, 5))
 
-    dense_result = lstsqw(basis, targets, mass=solver.mass)
-    sparse_result = lstsqw(sparse.csc_matrix(basis), targets, mass=solver.mass)
+    dense_result = lstsqw(basis, targets, mass=solver.mass)[0]
+    sparse_result = _lstsqw_sparse(sparse.csc_matrix(basis), targets, mass=solver.mass)
 
     for dense_value, sparse_value in zip(dense_result, sparse_result):
         assert np.allclose(dense_value, sparse_value)

@@ -490,14 +490,14 @@ def pdistw(
     return squareform(D2, checks=False)
 
 def lstsqw(
-    data_a: NDArray[np.floating] | spmatrix,
+    data_a: NDArray[np.floating],
     data_b: NDArray[np.floating],
     mass: spmatrix | NDArray[np.floating] | None,
     rcond: float | None = None
 ) -> tuple[NDArray[np.floating], int, float, NDArray[np.floating]]:
     """
     Solve the linear system Ax = b, where A and b are sets of spatial maps (e.g., basis maps
-    and target maps, respectively), by minimising the mass-weighted squared L₂ norm 
+    and target maps, respectively), by minimising the mass-weighted sum of squared residuals
     (b-Ax)ᵀM(b-Ax) (see Notes).
 
     Parameters
@@ -512,7 +512,7 @@ def lstsqw(
         Cut-off ratio for small singular values of ``data_a``. For the purposes of rank
         determination, singular values are treated as zero if they are smaller than ``rcond`` times
         the largest singular value of ``data_a``. The default uses the machine precision times
-        ``max(n_verts, n_maps_a)``. Passing -1 will use machine precision. 
+        ``max(n_verts, n_maps_a)``. Passing ``-1`` will use machine precision. 
 
     Returns
     -------
@@ -522,15 +522,14 @@ def lstsqw(
 
     Notes
     -----
-    For discretized spatial maps, we want to minimize the mass-weighted L₂ norm. By leveraging a
-    Cholesky-like decomposition of the symmetric positive definite mass matrix (M = FFᵀ), we can
-    transform the mass-weighted norm into a typical Euclidean norm:
+    For discretized spatial maps, we want to minimize the mass-weighted sum of squared residuals. By
+    leveraging a Cholesky-like decomposition of the symmetric positive definite mass matrix (M =
+    FFᵀ), we can transform the mass-weighted sum of squared residuals into a typical Euclidean sum
+    of squared residuals:
     
-    ||b-Ax||₂²_mass = (b-Ax)ᵀM(b-Ax)
-                    = (b-Ax)ᵀFFᵀ(b-Ax)
-                    = (Fᵀ(b-Ax))ᵀ(Fᵀ(b-Ax))
-                    = ((Fᵀb)-(FᵀA)x)ᵀ((Fᵀb)-(FᵀA)x)
-                    = ||(Fᵀb)-(FᵀA)x||₂²_Euclidean
+    (b-Ax)ᵀM(b-Ax) = (b-Ax)ᵀFFᵀ(b-Ax)
+                   = (Fᵀ(b-Ax))ᵀ(Fᵀ(b-Ax))
+                   = ((Fᵀb)-(FᵀA)x)ᵀ((Fᵀb)-(FᵀA)x)
     
     The above tells us that we can still use a standard least squares solver if we simply scale the
     data by Fᵀ. This is equivalent to using ``np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)`` but
@@ -545,27 +544,70 @@ def lstsqw(
     if b.ndim == 1:
         b = b[:, None]
 
-    # scale data by transposed Cholesky-like factor of mass matrix
-    chol = _CholeskyFactor(ved.mass)
-    if issparse(a):
-        # convert output to dense for np.linalg.lstsq(). no good alternative as scipy's splu()
-        # cannot handle rectangular systems, scipy has no sparse QR solver, iterative solvers like
-        # lsqr() and lsmr() are inefficient for multi RHS, and spsolve() is not stable for
-        # ill-conditioned systems.
-        FT_a = chol.multiply(a, transpose=True).toarray()
-
-        # b is dense so need to multiply separately
-        FT_b = chol.multiply(b, transpose=True)
-    else:
-        # concatenate and multiply for efficiency
-        FT_a, FT_b = np.split(
-            chol.multiply(np.concatenate([a, b], axis=1), transpose=True),
-            [a.shape[1]],
-            axis=1
-            )
+    # scale data by transposed Cholesky-like factor of mass matrix (concatenate for efficiency)
+    FT_a, FT_b = np.split(
+        _CholeskyFactor(ved.mass).multiply(np.concatenate([a, b], axis=1), transpose=True),
+        [a.shape[1]],
+        axis=1
+        )
 
     # Get results from standard least squares solver
     return np.linalg.lstsq(FT_a, FT_b, rcond=rcond)
+
+def _lstsqw_sparse(
+    data_a: spmatrix,
+    data_b: NDArray[np.floating],
+    mass: spmatrix | NDArray[np.floating] | None
+) -> NDArray[np.floating]:
+    """
+    Solve the linear system Ax = b by minimising the mass-weighted sum of squared residuals
+    (b-Ax)ᵀM(b-Ax).
+
+    This function is equivalent to ``lstsqw()[0]`` but is optimised for sparse ``data_a`` and dense
+    ``data_b``. Since ``scipy.sparse.linalg.splu()`` cannot handle rectangular systems, such systems
+    are solved using the normal equations, which squares the condition number of the system.
+
+    Parameters
+    ----------
+    data_a : sparse matrix
+        The basis maps of shape ``(n_verts, n_maps_a)``.
+    data_b : array-like
+        The target maps of shape ``(n_verts, n_maps_b)``.
+    mass : array-like
+        The mass matrix, of shape ``(n_verts, n_verts)``.
+
+    Returns
+    -------
+    np.ndarray
+        The solution to the linear system, of shape ``(n_maps_a, n_maps_b)``.
+    """
+    mass = _create_mass_matrix(mass, data_a.shape[0])
+
+    if data_a.ndim == 1:
+        data_a = data_a[:, None]
+    if data_b.ndim == 1:
+        data_b = data_b[:, None]
+
+    # Set up square system for splu()
+    if data_a.shape[0] == data_a.shape[1]:
+        # square system, use mass and LU decomposition directly to preserve conditioning
+        chol = _CholeskyFactor(mass)
+        lhs = chol.multiply(data_a, transpose=True)
+        rhs = chol.multiply(data_b, transpose=True)
+    else:
+        # rectangular system cannot be handled by splu(), so use normal equations. this squares the
+        # condition number but seems fine for sparse overdetermined systems.
+        data_aT_mass = data_a.T @ mass
+        lhs = data_aT_mass @ data_a
+        rhs = data_aT_mass @ data_b
+
+    return splu(
+        lhs.tocsc(),
+        # optimise for symmetry
+        permc_spec='MMD_AT_PLUS_A',
+        diag_pivot_thresh=0,
+        options={'SymmetricMode': True}
+        ).solve(rhs)
 
 def parcellate(
     data: NDArray[np.floating],
@@ -620,8 +662,9 @@ def parcellate(
         # x = PᵀMu
         return gramw(parc_mat, data, mass=mass)
 
+    # method == 'mean'
     # x = (PᵀMP)⁻¹PᵀMu (least-squares minimiser for Px ≈ u)
-    return lstsqw(parc_mat, data, mass=mass)[0][:, (0 if data.ndim == 1 else slice(None))]
+    return _lstsqw_sparse(parc_mat, data, mass=mass)[:, (0 if data.ndim == 1 else slice(None))]
 
 # TODO add support for passing through parcellation matrix without modification
 # TODO add support for dtypes
@@ -766,7 +809,6 @@ def _create_mass_matrix(
                          f"{n_verts})).")
 
     return output
-
 class _CholeskyFactor:
     """
     Computes a Cholesky-derived square-root factor of a sparse symmetric positive definite
