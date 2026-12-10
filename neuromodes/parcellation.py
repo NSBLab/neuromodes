@@ -21,15 +21,15 @@ if TYPE_CHECKING:
 def make_parcellation(
     geometry: TriaMesh | TetMesh,
     n_parcels: int | Sequence[int],
+    repair: Literal["nearest"] | None = "nearest",
+    lump: bool = False,
     check_geometry: bool = True,
     # TODO: consider adding repair="remesh", if it's meaningfully different and not too slow
     # e.g., when an unreferenced vertex appears, add supporting vertices to the mesh where the
     # emode2 sign (determined by interpolation) is the same and resulting cell quality is acceptable
-    repair: Literal["nearest"] | None = "nearest",
     seed: int | Generator | None = None
     # TODO: add equal_areas=False for MGH method
     # TODO: add use_cholmod=False iff faster
-    # TODO: add lump
 ) -> NDArray[np.integer]:
     """
     Generate a parcellation for a surface or volume mesh using the hierarchical algorithm from Pang
@@ -43,13 +43,15 @@ def make_parcellation(
         component.
     n_parcels : int or sequence of int
         Number(s) of parcels requested.
-    check_geometry : bool
-        Whether to check that the input mesh ``geometry`` is manifold with one connected component
-        and no unreferenced vertices.
     repair : 'nearest' or None, optional
         Method for assigning vertices omitted from complete induced cells. ``'nearest'`` assigns to
         the nearest labelled adjacent vertex (with ties broken by the most common label, then by the
         lowest label).
+    lump : bool
+        Whether to use the lumped mass matrix in the eigenvalue problem.
+    check_geometry : bool
+        Whether to check that the input mesh ``geometry`` is manifold with one connected component
+        and no unreferenced vertices.
     seed : int or None, optional
         Random seed for reproducibility.
 
@@ -108,7 +110,7 @@ def make_parcellation(
         parcellations_set[:, 0] = 0
 
     # Initialise the heap with the first split
-    evals, emodes = Solver(geometry).eigs(2, rng=seed)
+    evals, emodes = Solver(geometry, lump=lump).eigs(2, rng=seed)
     counter = count() # Tiebreaker for equal evals
     iteration = 0
     parcel_masks = [np.ones(n_verts, dtype=bool)]
@@ -117,7 +119,7 @@ def make_parcellation(
     for parcel_count in range(2, n_parcels_set[-1] + 1):
         # Split the parcel in two and collect resulting child masks
         # TODO: consider a multiple connected components approach for potential speedup
-        parent_mask, child_masks = _split_parcel(geometry, heap, counter, seed)
+        parent_mask, child_masks = _split_parcel(geometry, lump, heap, counter, seed)
 
         if child_masks is None and len(parcel_masks) < n_parcels_set[-1]:
             warn(f"Failed to reach highest requested parcel count ({n_parcels_set[-1]}) due to "
@@ -149,6 +151,7 @@ def make_parcellation(
 
 def _split_parcel(
     geometry: TriaMesh | TetMesh,
+    lump: bool,
     heap: list,
     counter: count,
     seed: int | Generator | None,
@@ -164,6 +167,8 @@ def _split_parcel(
     geometry : lapy.TriaMesh or lapy.TetMesh
         Surface or volume mesh containing ``n_verts`` vertices. Must be manifold with one connected
         component.
+    lump : bool
+        Whether to use the lumped mass matrix in the eigenvalue problem.
     heap: list
         List of tuples (iteration, eigenvalue, tiebreaker, eigenmode_sign, mask) representing the
         current state of the hierarchy. Leaf nodes have no eigenmode and an infinite eigenvalue.
@@ -199,7 +204,7 @@ def _split_parcel(
             continue
 
         # Compute the second eigenpair of child parcel and push with updated mask onto heap
-        evals, emodes = Solver(submesh).eigs(2, rng=seed)
+        evals, emodes = Solver(submesh, lump=lump).eigs(2, rng=seed)
         child_mask[:] = False
         child_mask[mapping] = True
         heappush(heap, (iteration + 1, evals[1], next(counter), emodes[:, 1] >= 0, child_mask))
