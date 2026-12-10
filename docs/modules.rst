@@ -45,8 +45,6 @@ API Reference
    balloon_model
    compute_gem
    eigenstrap
-   make_parcellation
-   parcellate
    unmask_data
 
 .. autosummary::

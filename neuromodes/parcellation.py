@@ -29,6 +29,7 @@ def make_parcellation(
     seed: int | Generator | None = None
     # TODO: add equal_areas=False for MGH method
     # TODO: add use_cholmod=False iff faster
+    # TODO: add lump
 ) -> NDArray[np.integer]:
     """
     Generate a parcellation for a surface or volume mesh using the hierarchical algorithm from Pang
@@ -110,29 +111,33 @@ def make_parcellation(
     evals, emodes = Solver(geometry).eigs(2, rng=seed)
     counter = count() # Tiebreaker for equal evals
     iteration = 0
-    heap = [(iteration, evals[1], next(counter), emodes[:, 1] >= 0, np.ones(n_verts, dtype=bool))]
+    parcel_masks = [np.ones(n_verts, dtype=bool)]
+    heap = [(iteration, evals[1], next(counter), emodes[:, 1] >= 0, parcel_masks[0])]
 
-    # Split parcel with lowest eigenvalue until we reach the largest requested parcel count
-    leaf_masks = []
     for parcel_count in range(2, n_parcels_set[-1] + 1):
-        # calculate hierarchy level 2^n
-        if parcel_count >= 2**(iteration + 1):
-            iteration += 1
-
+        # Split the parcel in two and collect resulting child masks
         # TODO: consider a multiple connected components approach for potential speedup
-        _split_parcel(geometry, leaf_masks, heap, iteration, counter, seed)
+        parent_mask, child_masks = _split_parcel(geometry, heap, counter, seed)
+
+        if child_masks is None and len(parcel_masks) < n_parcels_set[-1]:
+            warn(f"Failed to reach highest requested parcel count ({n_parcels_set[-1]}) due to "
+                 f"scale of mesh. Requests beyond {len(parcel_masks)} parcels will be set to -1.")
+            break
+
+        # Insert new parcel masks while preserving hierarchical order
+        # i.e., parcel n splits into parcels n and n+1, so original n+k becomes n+k+1 for k >= 1
+        parent_idx = next(
+            i
+            for i, mask in enumerate(parcel_masks)
+            if mask is parent_mask
+            )
+        parcel_masks[parent_idx:parent_idx + 1] = child_masks
 
         if parcel_count in n_parcels_set:
             # Use the current masks to create the parcellation
             col = (n_parcels_set == parcel_count).nonzero()[0][0]
-            for j, parcel in enumerate([item[3] for item in heap] + leaf_masks):
-                parcellations_set[parcel, col] = j
-
-        # Terminate early if we're out of submeshes
-        if not heap and (current_count := len(leaf_masks) + len(heap)) < n_parcels_set[-1]:
-            warn(f"Failed to reach highest requested parcel count ({n_parcels_set[-1]}) due to "
-                 f"scale of mesh. Requests beyond {current_count} parcels will be set to -1.")
-            break
+            for j, parcel_mask in enumerate(parcel_masks):
+                parcellations_set[parcel_mask, col] = j
 
     if repair == "nearest":
         # relabel -1s
@@ -144,59 +149,62 @@ def make_parcellation(
 
 def _split_parcel(
     geometry: TriaMesh | TetMesh,
-    leaf_masks: list[NDArray[np.bool_]],
     heap: list,
-    iteration: int,
     counter: count,
     seed: int | Generator | None,
-) -> None:
+) -> tuple[NDArray[np.bool_] | None, list[NDArray[np.bool_]] | None]:
     """
     Split a parcel using its second Laplace-Beltrami eigenmode and push the resulting child parcels
     onto the heap. If a child parcel does not contain any cells (triangles for ``TriaMesh`` or
     tetrahedra for ``TetMesh``), its second eigenpair cannot be computed and so it is not split
-    further (leaf node in the hierarchy).
+    further (leaf node in the hierarchy). Return ``None`` if the next parcel is a leaf node.
 
     Parameters
     ----------
     geometry : lapy.TriaMesh or lapy.TetMesh
         Surface or volume mesh containing ``n_verts`` vertices. Must be manifold with one connected
         component.
-    leaf_masks: list
-        List of small terminated parcel masks (leaf nodes in the hierarchy).
     heap: list
         List of tuples (iteration, eigenvalue, tiebreaker, eigenmode_sign, mask) representing the
-        current state of the hierarchy.
-    iteration: int
-        Current iteration of the hierarchy.
+        current state of the hierarchy. Leaf nodes have no eigenmode and an infinite eigenvalue.
     counter: count
         A counter to break ties in the heap (degenerate eigenvalues).
     seed: int | Generator | None
         Random seed for reproducibility.
+
+    Returns
+    -------
+    tuple
+        The parent mask (or ``None`` if the heap is empty) and its child masks (or ``None`` if the
+        parent is a leaf node).
     """
+    if not heap:
+        return None, None
+
     # Get parcel with lowest iteration (for ties use lowest eigenvalue, then arbitrary counter)
     iteration, _, _, emode2_ispos, parent_mask = heappop(heap)
+    if emode2_ispos is None:
+        return parent_mask, None
 
-    # Create two child masks using the emode2 sign
-    empty_mask = np.zeros(geometry.v.shape[0], dtype=bool)
-    child1_mask = empty_mask.copy()
-    child2_mask = empty_mask.copy()
-    child1_mask[parent_mask] = emode2_ispos
-    child2_mask[parent_mask] = ~emode2_ispos
+    # Create child masks from emode2 sign
+    child_masks = [np.zeros_like(parent_mask), np.zeros_like(parent_mask)]
+    for i, child_mask in enumerate(child_masks):
+        child_mask[parent_mask] = emode2_ispos if i == 0 else ~emode2_ispos
 
-    for child_mask in (child1_mask, child2_mask):
         try:
             submesh, mapping = mask_mesh(geometry, child_mask, return_mapping=True)
         except EmptyMaskError:
-            # Parcel has no cells, so it cannot be split further (leaf node in the hierarchy)
-            leaf_masks.append(child_mask)
+            # Parcel has no cells, so it cannot be split further
+            heappush(heap, (iteration + 1, np.inf, next(counter), None, child_mask))
             continue
 
         # Compute the second eigenpair of child parcel and push with updated mask onto heap
         evals, emodes = Solver(submesh).eigs(2, rng=seed)
-        child_mask = empty_mask.copy()
+        child_mask[:] = False
         child_mask[mapping] = True
-
         heappush(heap, (iteration + 1, evals[1], next(counter), emodes[:, 1] >= 0, child_mask))
+
+    return parent_mask, child_masks
 
 def _fill_omitted_vertices(
     geometry: TriaMesh | TetMesh,
