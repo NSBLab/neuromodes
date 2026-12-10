@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar, overload
+from warnings import warn
 
 import numpy as np
 from lapy import TetMesh, TriaMesh
@@ -20,6 +21,9 @@ MeshT = TypeVar("MeshT", TriaMesh, TetMesh)
 
 class EmptyMaskError(ValueError):
     """Raised when a mask does not retain any complete cell in a mesh."""
+
+class UnreferencedVertexWarning(UserWarning):
+    """Warning raised when a mesh contains unreferenced vertices."""
 
 def is_vol(
     geometry: TetMesh | TriaMesh | GiftiImage | str | Path | dict
@@ -140,6 +144,12 @@ def mask_mesh(
 
     # Remove unreferenced vertices and remap cell indices
     mapping = np.unique(cells)
+    if (n_unref := np.count_nonzero(mask) - len(mapping)) > 0:
+        warn(
+            f"{n_unref} vertices are not referenced by any retained cell and will be removed.",
+            UnreferencedVertexWarning
+            )
+
     inverse = np.full(len(geometry.v), -1, dtype=geometry.t.dtype)
     inverse[mapping] = np.arange(len(mapping), dtype=geometry.t.dtype)
 

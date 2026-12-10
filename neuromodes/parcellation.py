@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from heapq import heappop, heappush
 from itertools import count
 from typing import TYPE_CHECKING, Literal
-from warnings import warn
 
 import numpy as np
 from lapy import Solver, TetMesh, TriaMesh
 
-from neuromodes.mesh import EmptyMaskError, check_surf, check_vol, mask_mesh
+from neuromodes.mesh import (
+    EmptyMaskError,
+    UnreferencedVertexWarning,
+    check_surf,
+    check_vol,
+    mask_mesh,
+)
 from neuromodes.validation import _is_integer, _is_integer_sequence
 
 if TYPE_CHECKING:
@@ -22,11 +28,10 @@ def make_parcellation(
     geometry: TriaMesh | TetMesh,
     n_parcels: int | Sequence[int],
     repair: Literal["nearest"] | None = "nearest",
-    lump: bool = False,
-    check_geometry: bool = True,
     # TODO: consider adding repair="remesh", if it's meaningfully different and not too slow
     # e.g., when an unreferenced vertex appears, add supporting vertices to the mesh where the
     # emode2 sign (determined by interpolation) is the same and resulting cell quality is acceptable
+    lump: bool = False,
     seed: int | Generator | None = None
     # TODO: add equal_areas=False for MGH method
     # TODO: add use_cholmod=False iff faster
@@ -49,9 +54,6 @@ def make_parcellation(
         lowest label).
     lump : bool
         Whether to use the lumped mass matrix in the eigenvalue problem.
-    check_geometry : bool
-        Whether to check that the input mesh ``geometry`` is manifold with one connected component
-        and no unreferenced vertices.
     seed : int or None, optional
         Random seed for reproducibility.
 
@@ -78,13 +80,12 @@ def make_parcellation(
         mammalian brain. bioRxiv. https://doi.org/10.1101/2025.01.30.635820
     """
     # Format / validate inputs
-    if not isinstance(geometry, (TriaMesh, TetMesh)):
+    if isinstance(geometry, TetMesh):
+        check_vol(geometry)
+    elif isinstance(geometry, TriaMesh):
+        check_surf(geometry)
+    else:
         raise TypeError(f"geometry must be a TriaMesh or TetMesh, got {type(geometry)}")
-    if check_geometry:
-        if isinstance(geometry, TetMesh):
-            check_vol(geometry)
-        else:
-            check_surf(geometry)
     
     n_verts = geometry.v.shape[0]
 
@@ -122,8 +123,10 @@ def make_parcellation(
         parent_mask, child_masks = _split_parcel(geometry, lump, heap, counter, seed)
 
         if child_masks is None and len(parcel_masks) < n_parcels_set[-1]:
-            warn(f"Failed to reach highest requested parcel count ({n_parcels_set[-1]}) due to "
-                 f"scale of mesh. Requests beyond {len(parcel_masks)} parcels will be set to -1.")
+            warnings.warn(
+                f"Failed to reach highest requested parcel count ({n_parcels_set[-1]}) due to "
+                f"scale of mesh. Requests beyond {len(parcel_masks)} parcels will be set to -1."
+                )
             break
 
         # Insert new parcel masks while preserving hierarchical order
@@ -197,7 +200,9 @@ def _split_parcel(
         child_mask[parent_mask] = emode2_ispos if i == 0 else ~emode2_ispos
 
         try:
-            submesh, mapping = mask_mesh(geometry, child_mask, return_mapping=True)
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=UnreferencedVertexWarning)
+                submesh, mapping = mask_mesh(geometry, child_mask, return_mapping=True)
         except EmptyMaskError:
             # Parcel has no cells, so it cannot be split further
             heappush(heap, (iteration + 1, np.inf, next(counter), None, child_mask))

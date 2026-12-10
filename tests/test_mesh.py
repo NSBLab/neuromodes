@@ -1,8 +1,15 @@
+import warnings
+
 import numpy as np
 import pytest
 from lapy import TetMesh, TriaMesh
 
-from neuromodes.mesh import check_surf, check_vol, mask_mesh
+from neuromodes.mesh import (
+    UnreferencedVertexWarning,
+    check_surf,
+    check_vol,
+    mask_mesh,
+)
 
 
 def verts(n, seed=0): return np.random.default_rng(seed).random((n, 3))
@@ -122,8 +129,18 @@ def test_mask_mesh_returns_clean_mapping():
         v=verts(4),
         t=np.array([[0, 1, 2]]),
     )
-    masked, mapping = mask_mesh(
-        mesh, np.ones(len(mesh.v), dtype=bool), return_mapping=True
-    )
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UnreferencedVertexWarning)
+        masked, mapping = mask_mesh(mesh, np.ones(len(mesh.v), dtype=bool), return_mapping=True)
+
     assert len(masked.v) == 3
     assert np.array_equal(mapping, [0, 1, 2])
+
+def test_mask_mesh_warns_about_unreferenced_vertices():
+    mesh = TriaMesh(v=verts(4), t=np.array([[0, 1, 2]]))
+
+    with pytest.warns(UnreferencedVertexWarning, match="1 vertices are not referenced"):
+        masked = mask_mesh(mesh, np.ones(len(mesh.v), dtype=bool))
+
+    assert len(masked.v) == 3
