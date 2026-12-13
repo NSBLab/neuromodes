@@ -440,6 +440,7 @@ def zscorew(
         The mass-weighted z-scored spatial maps, of shape ``(n_verts, n_maps)``.
     """
     # TODO future: consider inefficiency of demeaning twice, could be expanded
+    mass = _process_mass_matrix(mass, data.shape[0])
     return demeanw(data, mass) / stdw(data, mass, keepdims=True)
 
 def covw(
@@ -476,11 +477,13 @@ def covw(
     Note that this function does not offer Bessel's correction, as mesh vertices are not IID samples
     and maps typically display spatial autocorrelation.
     """
+    n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
+    mass = _process_mass_matrix(mass, n_verts)
     a_dm = demeanw(data_a, mass)
     b_dm = demeanw(data_b, mass) if data_b is not None else a_dm
     gram = gramw(a_dm, b_dm, mass=mass)
     
-    return gram / mass.sum() if mass is not None else gram / data_a.shape[0]
+    return gram / mass.sum()
 
 def vecnormw(
     data: NDArray[np.floating],
