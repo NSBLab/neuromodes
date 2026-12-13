@@ -109,7 +109,7 @@ def test_sim_nft_waves_methods_bold(solver):
     # Methods converge to r=.98 by t=500, but this takes too long to run, so just anchor the test
     # to a lower value to catch if the alignment ever drops (TODO: add to validation?)
     for t in range(76, nt):
-        cos = 1-cdistw(bold_fourier[:, t], bold_ode[:, t], solver.mass, metric='cosine')[0][0]
+        cos = 1-cdistw(bold_fourier[:, t], bold_ode[:, t], solver.mass, metric='cosine')
         assert cos > 0.6, \
             f'Fourier and ODE BOLD solutions are not correlated at r>.6 at t={t}.'
         
@@ -332,7 +332,7 @@ def test_fem_alignment(solver):
 
     # Assess
     for t in range(10, nt):
-        cos = 1-cdistw(fourier_ts[:, t], fem_ts[:, t], solver.mass, metric='cosine')[0][0]
+        cos = 1-cdistw(fourier_ts[:, t], fem_ts[:, t], solver.mass, metric='cosine')
         assert cos > 1-1e-9, \
             f'Modal and FEM solutions are not identical (cos > 1-1e-9) at t={t}.'
 

@@ -4,9 +4,8 @@ Module for computing geometric eigenmodes of brain structures from surface and v
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from importlib.metadata import version
-from typing import TYPE_CHECKING, cast, overload
+from typing import TYPE_CHECKING, Literal, cast, overload
 from warnings import warn
 
 import h5py

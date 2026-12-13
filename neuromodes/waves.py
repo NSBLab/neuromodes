@@ -247,7 +247,7 @@ def sim_nft_waves(
         if method == 'fem':
             input_w = mass @ ext_input
         else:
-            input_coeffs = decompose(ext_input, emodes, mass=mass, checks=False)
+            input_coeffs = decompose(ext_input, emodes, mass=mass)
     elif nt is not None:
         if cache_input and seed is not None:
             from neuromodes.io import _cache_output
@@ -261,22 +261,22 @@ def sim_nft_waves(
             input_w = np.asarray(gen_noise(n_verts, nt, seed=seed, mass=mass))
         else:
             # Generate white noise in modal space for computational efficiency
-            input_coeffs = np.asarray(gen_noise(n_modes, nt, seed=seed))
+            input_coeffs = np.asarray(gen_noise(emodes.shape[1], nt, seed=seed))
     else: # not the nicest, but it makes pyright the happiest
         raise ValueError("Either nt or ext_input must be provided.")
     
     if method == 'fem':
         if mass is None or stiffness is None: # TODO P5 use _create_mass_matrix to make it optional
             raise ValueError(f"Mass and stiffness matrices must be provided for {method} method.")
-        return _model_wave_fem(ext_input, dt=dt, r=r, gamma=gamma, mass=mass, stiffness=stiffness,
-                               n_jobs=n_jobs, verbose=verbose)
+        return _model_wave_fem(input_w, mass, stiffness, dt, r, gamma, fft_pad_tol, n_jobs, verbose)
     
     elif method in ['fourier', 'ode']:
         if emodes is None or evals is None:
             raise ValueError(f"emodes and evals must be provided for {method} method.")
-        input_coeffs = decompose(ext_input, emodes, mass=mass)
-        _model_wave = _model_wave_fourier if method == 'fourier' else _model_wave_ode
-        activity_coeffs = _model_wave(input_coeffs, dt, r, gamma, evals)
+        if method == 'fourier':
+            activity_coeffs = _model_wave_fourier(input_coeffs, dt, r, gamma, evals, fft_pad_tol, n_jobs)
+        else:  # method == 'ode'
+            activity_coeffs = _model_wave_ode(input_coeffs, dt, r, gamma, evals)
         return _multiply_nd(emodes, activity_coeffs)
     
     else: 
@@ -457,9 +457,6 @@ def calc_nft_fc(
     factor of 1/(2γ) from the correlation matrix, meaning that the damping parameter γ has no effect
     on the model FC.
     """
-    ved = EigenData(emodes=emodes, evals=evals, checks=False)
-    emodes, evals = ved.emodes, ved.evals
-
     # compute mode variances, ignoring the 1/(2*gamma) factor
     mode_vars = 1.0 / (1 + r**2 * evals)
 

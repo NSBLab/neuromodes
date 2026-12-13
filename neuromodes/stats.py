@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
-from scipy.sparse import csc_matrix, diags, issparse
+from scipy.sparse import csc_matrix, issparse
 from scipy.sparse.linalg import splu
 from scipy.spatial.distance import cdist as scipy_cdist
 from scipy.spatial.distance import squareform as scipy_squareform
@@ -440,6 +440,7 @@ def zscorew(
         The mass-weighted z-scored spatial maps, of shape ``(n_verts, n_maps)``.
     """
     # TODO future: consider inefficiency of demeaning twice, could be expanded
+    mass = _process_mass_matrix(mass, data.shape[0])
     return demeanw(data, mass) / stdw(data, mass, keepdims=True)
 
 def covw(
@@ -476,11 +477,13 @@ def covw(
     Note that this function does not offer Bessel's correction, as mesh vertices are not IID samples
     and maps typically display spatial autocorrelation.
     """
+    n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
+    mass = _process_mass_matrix(mass, n_verts)
     a_dm = demeanw(data_a, mass)
     b_dm = demeanw(data_b, mass) if data_b is not None else a_dm
     gram = gramw(a_dm, b_dm, mass=mass)
     
-    return gram / mass.sum() if mass is not None else gram / data.shape[0]
+    return gram / mass.sum()
 
 def vecnormw(
     data: NDArray[np.floating],
@@ -692,7 +695,7 @@ def lstsqw(
     """
     a, b = data_a, data_b
     n_verts = _check_n_verts(a=a, b=b, mass=mass)
-    va = np.sqrt(_process_area_vector(mass, n_verts)) # (n_verts,)
+    mass = _process_mass_matrix(mass, n_verts)
 
     # concatenate both data arrays for efficient Cholesky multiplication
     if a.ndim == 1:
@@ -809,7 +812,7 @@ def sigmoid_rescale(
 
 def _mult_by_cholesky(
     data: NDArray[np.floating],
-    matrix: spmatrix,
+    matrix: csc_matrix | NDArray[np.floating],
     transpose: bool = False,
 ) -> NDArray[np.floating]:
     """
@@ -831,7 +834,7 @@ def _mult_by_cholesky(
     ----------
     data : array-like
         The spatial maps, of shape ``(n_verts, n_maps)``.
-    matrix : spmatrix
+    matrix : csc_matrix or ndarray
         The symmetric positive-definite matrix, of shape ``(n_verts, n_verts)``.
     transpose : bool, optional
         If ``True``, applies the transposed factor Fᵀ. Default is ``False``.
@@ -840,7 +843,7 @@ def _mult_by_cholesky(
     -------
     np.ndarray
         The transformed spatial maps, of shape ``(n_verts, n_maps)``.
-"""
+    """
 
     # Diagonal matrix: F = Fᵀ = √A
     diag = matrix.diagonal()
