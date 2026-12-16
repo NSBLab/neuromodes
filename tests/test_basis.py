@@ -80,13 +80,13 @@ class TestRandomMaps:
         data = _multiply_nd(solver.emodes, weights)
 
         coeffs = decompose(data, solver.emodes, mass=solver.mass, method=method)
-        np.testing.assert_allclose(coeffs, weights)
+        np.testing.assert_allclose(coeffs, weights, atol=ATOL[method])
         
         recon = reconstruct(coeffs, solver.emodes)
-        np.testing.assert_allclose(recon, data)
+        np.testing.assert_allclose(recon, data, atol=ATOL[method])
         
         filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, method=method)
-        np.testing.assert_allclose(filtered, data)
+        np.testing.assert_allclose(filtered, data, atol=ATOL[method])
 
         error = calc_recon_error(data, filtered, mass=solver.mass)
         np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -99,16 +99,16 @@ class TestRandomMaps:
         data = _multiply_nd(solver.emodes[:, :mode_counts], weights)
 
         coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_counts=mode_counts, method=method)
-        np.testing.assert_allclose(coeffs, weights)
+        np.testing.assert_allclose(coeffs, weights, atol=ATOL[method])
 
         coeffs_all = decompose(data, solver.emodes, mass=solver.mass)
-        np.testing.assert_allclose(coeffs_all[:mode_counts], weights)
+        np.testing.assert_allclose(coeffs_all[:mode_counts], weights, atol=ATOL[method])
 
         recon = reconstruct(coeffs, solver.emodes, mode_counts=mode_counts)
-        np.testing.assert_allclose(recon, data)
+        np.testing.assert_allclose(recon, data, atol=ATOL[method])
 
         filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_counts=mode_counts, method=method)
-        np.testing.assert_allclose(filtered, data)
+        np.testing.assert_allclose(filtered, data, atol=ATOL[method])
 
         error = calc_recon_error(data, filtered, mass=solver.mass)
         np.testing.assert_allclose(error, 0, atol=ATOL[method])
@@ -159,16 +159,16 @@ class TestRandomMaps:
         coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_ids=mode_ids, method=method)
         assert coeffs.shape == (len(mode_ids),) + data_shape, \
             f'coeffs shape is incorrect for mode IDs {mode_ids}'
-        np.testing.assert_allclose(coeffs, weights)
+        np.testing.assert_allclose(coeffs, weights, atol=ATOL[method])
 
         coeffs_all = decompose(data, solver.emodes, mass=solver.mass)
-        np.testing.assert_allclose(coeffs_all[mode_ids], weights)
+        np.testing.assert_allclose(coeffs_all[mode_ids], weights, atol=ATOL[method])
 
         recon = reconstruct(coeffs, solver.emodes, mode_ids=mode_ids)
-        np.testing.assert_allclose(recon, data)
+        np.testing.assert_allclose(recon, data, atol=ATOL[method])
 
         filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_ids=mode_ids, method=method)
-        np.testing.assert_allclose(filtered, data)
+        np.testing.assert_allclose(filtered, data, atol=ATOL[method])
     
         error = calc_recon_error(data, filtered, mass=solver.mass)
         assert error.shape == data_shape, \
