@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from scipy.sparse import csc_matrix
 from scipy.sparse.linalg import splu
 
 from neuromodes import EigenSolver
@@ -17,6 +18,7 @@ from neuromodes.waves import (
     sim_nft_waves,
 )
 
+dt = 1e-4
 
 @pytest.fixture(scope="module")
 def solver():
@@ -26,28 +28,33 @@ def solver():
     hetero = sigmoid_rescale(zscorew(myelinmap, solver.mass), steepness=1.0, upper=2.0)
     return solver.solve(n_modes=100, hetero=hetero)
 
-def test_unusual_wave_speed(solver):
-    with pytest.warns(UserWarning, match=r'range of 0-150 m/s \(calculated 47.1-162.6 m/s\).'):
-        solver.sim_nft_waves(r=1000, nt=10)
+@pytest.fixture(scope="module")
+def ext_input(solver):
+    return np.random.default_rng(None).standard_normal(size=(solver.n_verts, 10))
 
-def test_unusual_wave_speed_no_hetero(solver):
+def test_unusual_wave_speed(solver, ext_input):
+    with pytest.warns(UserWarning, match=r'range of 0-150 m/s \(calculated 47.1-162.6 m/s\).'):
+        solver.sim_nft_waves(ext_input=ext_input, dt=1e-4, r=1000)
+
+def test_unusual_wave_speed_no_hetero(solver, ext_input):
     with pytest.warns(UserWarning, match=r'range of 0-115 m/s \(calculated 116.0 m/s\).'):
         sim_nft_waves(
-            solver.emodes,
-            solver.evals,
+            ext_input,
+            dt,
+            emodes=solver.emodes,
+            evals=solver.evals,
             mass=solver.mass,
             r=1000,
             speed_limits=(0, 115),
-            nt=10
             )
 
-def test_single_speed_limit(solver):
+def test_single_speed_limit(solver, ext_input):
     with pytest.raises(ValueError, match="speed_limits must be a tuple"):
-        solver.sim_nft_waves(nt=10, r=18.0, speed_limits=150)
+        solver.sim_nft_waves(ext_input, dt, r=18.0, speed_limits=150)
 
-def test_reversed_speed_limits(solver):
+def test_reversed_speed_limits(solver, ext_input):
     with pytest.raises(ValueError, match="speed_limits must be a tuple"):
-        solver.sim_nft_waves(nt=10, r=18.0, speed_limits=(150, 0))
+        solver.sim_nft_waves(ext_input, dt, r=18.0, speed_limits=(150, 0))
 
 def test_sim_nft_waves_impulse(solver):
 
@@ -81,28 +88,33 @@ def test_sim_nft_waves_impulse(solver):
         'ODE activity is not negligible after 200ms.'
 
 def test_sim_nft_waves_methods(solver):
-
+    # TODO check that this is reproducible across different seeds
     nt = 100
     dt = 1e-4
     seed = 0
 
+    ext_input = _gen_noise(solver.n_verts, nt, mass=solver.mass, seed=seed)
+
     # Check that Fourier and ODE methods produce similar neural activity at selected timepoints
-    fourier_ts = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed)
-    ode_ts = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed, method='ode')
+    fourier_ts = solver.sim_nft_waves(ext_input=ext_input, dt=dt)
+    ode_ts = solver.sim_nft_waves(ext_input=ext_input, dt=dt, method='ode')
 
     for t in range(50, nt):
         assert np.corrcoef(fourier_ts[:, t], ode_ts[:, t])[0, 1] > 0.85, \
             f'Fourier and ODE solutions are not correlated at r>.85 at t={t}.'
 
 def test_sim_nft_waves_methods_bold(solver):
-
+    # TODO check that this is reproducible across different seeds
     nt = 100
     dt = 1e-2
     seed = 0
 
+    # have to generate the external input in this way for this test
+    ext_input = solver.emodes @ _gen_noise(solver.n_modes, nt, mass=csc_matrix(np.eye(solver.n_modes)), seed=seed)
+
     # Check that Fourier and ODE methods produce similar BOLD signal at selected timepoints
-    activity_fourier = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed)
-    activity_ode = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed, method='ode')
+    activity_fourier = solver.sim_nft_waves(ext_input=ext_input, dt=dt)
+    activity_ode = solver.sim_nft_waves(ext_input=ext_input, dt=dt, method='ode')
     bold_fourier = solver.balloon_model(activity_fourier, dt=dt)
     bold_ode = solver.balloon_model(activity_ode, dt=dt, method='ode')
 
@@ -114,9 +126,10 @@ def test_sim_nft_waves_methods_bold(solver):
             f'Fourier and ODE BOLD solutions are not correlated at r>.6 at t={t}.'
         
 def test_gen_noise_reproducibility():
+    n_samples = 5
     seed = 0
-    noise1 = _gen_noise(5, 10, seed=seed)
-    noise2 = _gen_noise(5, 20, seed=seed)
+    noise1 = _gen_noise(n_samples, 10, seed=seed, mass=np.eye(n_samples))
+    noise2 = _gen_noise(n_samples, 20, seed=seed, mass=np.eye(n_samples))
     assert (noise1 == noise2[:, :10]).all(), \
         "Noise generated with the same seed does not match across different nt."
 
@@ -126,7 +139,7 @@ def test_gen_noise_gram(solver):
     triu = np.triu_indices(nt, k=1)
 
     # Modal white noise
-    noise = solver.emodes @ _gen_noise(solver.n_modes, nt, seed=seed)
+    noise = solver.emodes @ np.random.default_rng(seed).standard_normal((solver.n_modes, nt))  
     gram = gramw(noise, mass=solver.mass)  # shape (nt, nt)
 
     offdiag_mean = gram[triu].mean()  # expected to be 0
@@ -156,17 +169,21 @@ def test_gen_noise_gram(solver):
     assert np.abs(var_mean - solver.n_verts) < 2
 
 def test_sim_nft_waves_reproducibility_fourier(solver):
-    
+    # TODO check that this is reproducible across different seeds
     nt = 100
     dt = 1e-2
     seed = 0
+
+    ext_input0 = _gen_noise(solver.n_verts, nt, mass=solver.mass, seed=seed)
+    ext_input1 = _gen_noise(solver.n_verts, nt+1, mass=solver.mass, seed=seed)
+    ext_input2 = _gen_noise(solver.n_verts, nt, mass=solver.mass, seed=seed+1)
     
     # Same seed should be reproducible across different nt
-    ts0 = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed)
-    ts1 = solver.sim_nft_waves(nt=2*nt, dt=dt, seed=seed)
+    ts0 = solver.sim_nft_waves(ext_input=ext_input0, dt=dt)
+    ts1 = solver.sim_nft_waves(ext_input=ext_input0, dt=dt)
 
     # Different seed should produce different results
-    ts2 = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed+1)
+    ts2 = solver.sim_nft_waves(ext_input=ext_input2, dt=dt)
 
     mse01 = np.mean((ts0 - ts1[:, :nt])**2)
     mse02 = np.mean((ts0 - ts2)**2)
@@ -178,17 +195,17 @@ def test_sim_nft_waves_reproducibility_fourier(solver):
 def test_sim_nft_waves_invalid_input_shape(solver):
 
     with pytest.raises(ValueError, match=r"dimension mismatch"):
-        solver.sim_nft_waves(ext_input=np.ones((4002, 1000)))
+        solver.sim_nft_waves(ext_input=np.ones((4002, 1000)), dt=dt)
 
-def test_sim_nft_waves_invalid_method(solver):
+def test_sim_nft_waves_invalid_method(solver, ext_input):
 
     with pytest.raises(ValueError, match="Invalid PDE method 'zote'"):
-        solver.sim_nft_waves(nt=10, method='zote')
+        solver.sim_nft_waves(ext_input=ext_input, dt=dt, method='zote')
 
 @pytest.mark.filterwarnings("ignore:invalid value encountered in dot:RuntimeWarning")
 @pytest.mark.filterwarnings("ignore:overflow encountered in power:RuntimeWarning")
 @pytest.mark.filterwarnings("ignore:invalid value encountered in subtract:RuntimeWarning")
-def test_sim_nft_waves_ode_balloon_overflow(solver):
+def test_sim_nft_waves_ode_balloon_overflow(solver, ext_input):
 
     # Large dt can cause overflow errors in the dqdt expression for the ODE balloon model, so
     # test that our error is raised
@@ -196,47 +213,22 @@ def test_sim_nft_waves_ode_balloon_overflow(solver):
 
     with pytest.raises(RuntimeError, match="message: Required step size is less than spacing"):
         with pytest.warns(UserWarning, match="dt=1 is too large"):
-            activity = solver.sim_nft_waves(dt=dt, nt=10, method='ode')
+            activity = solver.sim_nft_waves(ext_input=ext_input, dt=dt, method='ode')
         solver.balloon_model(activity, method='ode', dt=dt)
 
-def test_sim_nft_waves_cached(solver):
-    # Get CACHE_DIR
-    cache_dir = os.getenv("CACHE_DIR")
-
-    # Test with temporary directory
-    try:
-        with TemporaryDirectory() as temp_cache_dir:
-            os.environ["CACHE_DIR"] = temp_cache_dir
-            _ = solver.sim_nft_waves(nt=10, cache_input=True, seed=0)
-
-            # Check that the temp_cache_dir/neuromodes/waves subdirectory exists
-            cache_dir_waves = os.path.join(
-                temp_cache_dir,
-                "neuromodes",
-                "waves"
-            )
-            assert os.path.exists(cache_dir_waves), "Waves cache directory was not created."
-    finally:
-        # Restore original CACHE_DIR
-        if cache_dir is not None:
-            os.environ["CACHE_DIR"] = cache_dir
-        else:
-            del os.environ["CACHE_DIR"]
-
-def test_sim_nft_waves_balloon_param(solver):
-    nt = 100
+def test_sim_nft_waves_balloon_param(solver, ext_input):
     dt = 1e-2
 
-    activity = solver.sim_nft_waves(nt=nt, dt=dt)
+    activity = solver.sim_nft_waves(ext_input, dt=dt)
     bold_default = solver.balloon_model(activity, dt=dt)
     bold_custom = solver.balloon_model(activity, dt=dt, rho=0.5)
 
     assert not np.allclose(bold_default, bold_custom), \
         "BOLD signals with different balloon model parameters match unexpectedly."
 
-def test_calc_balloon_nyquist(solver):
+def test_calc_balloon_nyquist(solver, ext_input):
     dt = 0.01
-    activity = solver.sim_nft_waves(nt=10, dt=dt)
+    activity = solver.sim_nft_waves(ext_input, dt=dt)
     with pytest.warns(UserWarning, match='dt=0.01 is too large'):
         _ = solver.balloon_model(activity, dt, gamma_h=1e5)
 
@@ -268,7 +260,7 @@ def test_calc_nft_mode_freqs(solver):
     ext_input[:, :t0] = solver.emodes.sum(axis=1)[:, None]
 
     # Simulate waves using ODE method to avoid potential circularity
-    sim_ts = solver.sim_nft_waves(dt=dt, r=r, gamma=gamma, ext_input=ext_input, method='ode')
+    sim_ts = solver.sim_nft_waves(ext_input=ext_input, dt=dt, r=r, gamma=gamma, method='ode')
 
     # Decompose timeseries into modal basis
     modes_ts = solver.decompose(sim_ts)
@@ -301,26 +293,32 @@ def test_calc_nft_mode_freqs(solver):
         err_msg="Detected frequencies do not match theoretical frequencies within 1 FFT bin"
         )
 
-def test_calc_nft_fc(solver):  
-    sim_ts = solver.sim_nft_waves(nt=5000, dt=0.01, seed=0)
+def test_calc_nft_fc(solver):
+    # TODO check that this is reproducible across different seeds
+    nt = 5000
+    dt = 0.01
+    seed = 0
+
+    ext_input = _gen_noise(solver.n_verts, nt, mass=solver.mass, seed=seed)
+
+    sim_ts = solver.sim_nft_waves(ext_input=ext_input, dt=dt)
     # Check that simulated FC from waves aligns with the analytical FC
     ana_fc = calc_nft_fc(solver.emodes, solver.evals, r=17.4)
     sim_fc = np.corrcoef(sim_ts)
     mse = np.mean((ana_fc - sim_fc)**2)
     assert mse < 0.01, f"Analytical FC does not align with simulated FC (MSE={mse:.4f})."
 
-def test_fem_default(solver):
+def test_fem_default(solver, ext_input):
     # Check that FEM simulation runs with default parameters   
-    nt = 50
-    ts = solver.sim_nft_waves(nt=nt, method='fem', n_jobs=-1)
-    assert ts.shape == (solver.n_verts, nt), "FEM output shape is incorrect with default parameters."
+    ts = solver.sim_nft_waves(ext_input=ext_input, dt=dt, method='fem', n_jobs=-1)
+    assert ts.shape == ext_input.shape, "FEM output shape is incorrect with default parameters."
 
 def test_fem_alignment(solver):
     # Check that modal approximation aligns with FEM solution
     nt=50
     
     # construct input using first modes only to remove truncation error
-    ext_input = solver.emodes @ _gen_noise(solver.n_modes, nt, seed=0)
+    ext_input = solver.emodes @ np.random.default_rng(0).standard_normal((solver.n_modes, nt))
 
     dt=0.01  # usually insufficient for FEM, but fine since ext_input is truncated
 
@@ -336,17 +334,13 @@ def test_fem_alignment(solver):
         assert cos > 1-1e-9, \
             f'Modal and FEM solutions are not identical (cos > 1-1e-9) at t={t}.'
 
-def test_fem_no_joblib(solver):
+def test_fem_no_joblib(solver, ext_input):
     # Check that FEM simulation runs without joblib installed
-    nt=50
-    dt=0.1
-    seed=0
-
     with (patch.dict('sys.modules', {'joblib': None}),
           pytest.raises(ImportError, match='joblib must be installed')):
-        fem_ts = solver.sim_nft_waves(nt=nt, dt=dt, seed=seed, n_jobs=-1, method='fem')
+        fem_ts = solver.sim_nft_waves(ext_input=ext_input, dt=dt, n_jobs=-1, method='fem')
 
-        assert fem_ts.shape == (solver.n_verts, nt), \
+        assert fem_ts.shape == ext_input.shape, \
             "FEM output shape is incorrect when joblib is not installed."
 
 # TODO: add test that BOLD FC is very similar to analytical FC
