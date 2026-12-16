@@ -127,19 +127,21 @@ def test_sim_nft_waves_methods_bold(solver):
         
 def test_gen_noise_reproducibility():
     n_samples = 5
+    nt = 10
     seed = 0
-    noise1 = _gen_noise(n_samples, 10, seed=seed, mass=np.eye(n_samples))
-    noise2 = _gen_noise(n_samples, 20, seed=seed, mass=np.eye(n_samples))
-    assert (noise1 == noise2[:, :10]).all(), \
+    noise1 = _gen_noise(n_samples, nt, seed=seed, mass=csc_matrix(np.eye(n_samples)))
+    noise2 = _gen_noise(n_samples, nt+1, seed=seed, mass=csc_matrix(np.eye(n_samples)))
+    assert (noise1 == noise2[:, :nt]).all(), \
         "Noise generated with the same seed does not match across different nt."
 
 def test_gen_noise_gram(solver):
+    # TODO check that this is reproducible across different seeds
     seed = 0
     nt = 500
     triu = np.triu_indices(nt, k=1)
 
     # Modal white noise
-    noise = solver.emodes @ np.random.default_rng(seed).standard_normal((solver.n_modes, nt))  
+    noise = solver.emodes @ _gen_noise(solver.n_modes, nt, mass=csc_matrix(np.eye(solver.n_modes)), seed=seed) 
     gram = gramw(noise, mass=solver.mass)  # shape (nt, nt)
 
     offdiag_mean = gram[triu].mean()  # expected to be 0

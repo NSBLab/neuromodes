@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
-from scipy.sparse import csc_matrix, issparse
+from scipy.sparse import csc_matrix, diags, issparse
 from scipy.sparse.linalg import splu
 from scipy.spatial.distance import cdist as scipy_cdist
 from scipy.spatial.distance import squareform as scipy_squareform
@@ -211,11 +211,11 @@ def _dot_diagonal_nd(
     return out
 
 def gramw(
-    data_a: csc_matrix | NDArray[np.floating],
-    data_b: csc_matrix | NDArray[np.floating] | None = None,
+    data_a: NDArray[np.floating],
+    data_b: NDArray[np.floating] | None = None,
     *,
     mass: csc_matrix | NDArray[np.floating] | None
-) -> csc_matrix | NDArray[np.floating]:
+) -> NDArray[np.floating]:
     """
     Dot product between all brain maps (pairwise), equivalent to ``data.T @ (mass @ data_b)``.
 
@@ -242,8 +242,8 @@ def gramw(
     return _dot_nd(data_a, _multiply_nd(mass, data_b))
 
 def dotw(
-    data_a: csc_matrix | NDArray[np.floating],
-    data_b: csc_matrix | NDArray[np.floating] | None = None,
+    data_a: NDArray[np.floating],
+    data_b: NDArray[np.floating] | None = None,
     *,
     mass: csc_matrix | NDArray[np.floating] | None,
     keepdims: bool = False
@@ -714,11 +714,11 @@ def lstsqw(
     return np.linalg.lstsq(LT_a, LT_b, rcond=rcond)
 
 def parcellate(
-    data: csc_matrix | NDArray[np.floating],
+    data: NDArray[np.floating],
     parcellation: NDArray[np.integer],
     mass: csc_matrix | NDArray[np.floating] | None,
     method: Literal['mean', 'sum'] = 'mean'
-) -> csc_matrix | NDArray[np.floating]:
+) -> NDArray[np.floating]:
     """
     Area-weighted parcellation of each brain map.
 
@@ -813,7 +813,7 @@ def sigmoid_rescale(
 
 def _mult_by_cholesky(
     data: NDArray[np.floating],
-    matrix: csc_matrix | NDArray[np.floating],
+    matrix: csc_matrix,
     transpose: bool = False,
 ) -> NDArray[np.floating]:
     """
@@ -835,7 +835,7 @@ def _mult_by_cholesky(
     ----------
     data : array-like
         The spatial maps, of shape ``(n_verts, n_maps)``.
-    matrix : csc_matrix or ndarray
+    matrix : csc_matrix
         The symmetric positive-definite matrix, of shape ``(n_verts, n_verts)``.
     transpose : bool, optional
         If ``True``, applies the transposed factor Fᵀ. Default is ``False``.
@@ -845,11 +845,14 @@ def _mult_by_cholesky(
     np.ndarray
         The transformed spatial maps, of shape ``(n_verts, n_maps)``.
     """
+    _check_n_verts(data=data, matrix=matrix)
 
     # Diagonal matrix: F = Fᵀ = √A
     diag = matrix.diagonal()
     if matrix.nnz == np.count_nonzero(diag):
-        return data * np.sqrt(diag)[:, None]
+        if np.any(diag < 0):
+            raise np.linalg.LinAlgError("Diagonal matrix has negative entries.")
+        return _multiply_nd(csc_matrix(diags(np.sqrt(diag))), data)
 
     # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ), and force
     # diagonal pivots: PAPᵀ = L_lu U = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ.
@@ -859,23 +862,27 @@ def _mult_by_cholesky(
         diag_pivot_thresh=0,
         options={"SymmetricMode": True},
     )
+    if not np.array_equal(lu.perm_r, lu.perm_c):
+        raise np.linalg.LinAlgError("Matrix factorization did not preserve symmetry.")
 
-    # Extract factors and permutation
-    U = lu.U
-    D = U.diagonal()
-    sqrt_D = np.sqrt(D)[:, None]
-    perm = lu.perm_c
+    # Extract Lᵀ = D⁻¹/² U in CSC format
+    L_T = lu.U
+    u_diag = L_T.diagonal()
+    if np.any(u_diag <= 0):
+        raise np.linalg.LinAlgError("Matrix is not positive definite.")
+    L_T.data /= np.sqrt(u_diag)[L_T.indices]
 
     # Permute and scale data
+    perm = lu.perm_c
     data_perm = np.empty_like(data)
     data_perm[perm] = data
 
     if transpose:
         # Lᵀ = U/√D
-        data_perm_scaled = (U @ data_perm) / sqrt_D
+        data_perm_scaled = _multiply_nd(L_T, data_perm)
     else:
         # L = Uᵀ/√D
-        data_perm_scaled = U.T @ (data_perm / sqrt_D)
+        data_perm_scaled = _multiply_nd(L_T.T, data_perm)
 
     # Reapply permutation to return to original order
     return data_perm_scaled[perm]
