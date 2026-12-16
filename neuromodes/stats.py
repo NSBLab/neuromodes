@@ -663,7 +663,7 @@ def lstsqw(
     data_a : array-like
         The basis maps of shape ``(n_verts, n_maps_a)``.
     data_b : array-like
-        The target maps of shape ``(n_verts, n_maps_b)``.
+        The target maps of shape ``(n_verts, ) or ``(n_verts, n_maps_b)``.
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
     rcond : float or None, optional
