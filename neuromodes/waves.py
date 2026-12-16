@@ -457,15 +457,12 @@ def calc_nft_fc(
     factor of 1/(2γ) from the correlation matrix, meaning that the damping parameter γ has no effect
     on the model FC.
     """
-    # compute mode variances, ignoring the 1/(2*gamma) factor
-    mode_vars = 1.0 / (1 + r**2 * evals)
-
-    # reconstruct (change from modal to vertex basis)
-    cov = emodes @ (mode_vars[:, None] * emodes.T)
+    # normalize mode variances, ignoring the 1/(2*gamma) factor
+    weighted_modes = emodes / np.sqrt(1.0 + r**2 * evals)
 
     # Normalise variance-covariance matrix to get correlation
-    stds = np.sqrt(np.diag(cov))
-    return cov / stds[:, None] / stds[None, :]
+    weighted_modes /= np.linalg.norm(weighted_modes, axis=1, keepdims=True)
+    return weighted_modes @ weighted_modes.T
 
 def balloon_model(
     activity: NDArray[np.floating],

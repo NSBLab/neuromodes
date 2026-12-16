@@ -351,8 +351,9 @@ def varw(
         The area-weighted variance of shape ``(n_maps,)`` if ``keepdims=False``, or ``(1, n_maps)``
         if ``keepdims=True``.
     """
+    mass = _process_mass_matrix(mass, data.shape[0])
     out = dotw(demeanw(data, mass), mass=mass, keepdims=keepdims)
-    return out / mass.sum() if mass is not None else out / data.shape[0]
+    return out / mass.sum()
 
 def momentw(
     data: NDArray[np.floating],
@@ -384,7 +385,7 @@ def momentw(
         n_maps)`` if ``keepdims=True``.
     """
     if order == 1:
-        out = np.zeros(data.shape[1:], dtype=data.dtype)
+        out = np.zeros_like(data[1:])
         return np.expand_dims(out, axis=0) if keepdims else out
     elif order == 2:
         return varw(data, mass, keepdims=keepdims)
@@ -477,12 +478,13 @@ def covw(
     Note that this function does not offer Bessel's correction, as mesh vertices are not IID samples
     and maps typically display spatial autocorrelation.
     """
+    # Slightly inefficient if data_b is None, but keeps in line with other functions
+    if data_b is None:
+        data_b = data_a
     n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
     mass = _process_mass_matrix(mass, n_verts)
-    a_dm = demeanw(data_a, mass)
-    b_dm = demeanw(data_b, mass) if data_b is not None else a_dm
-    gram = gramw(a_dm, b_dm, mass=mass)
-    
+
+    gram = gramw(demeanw(data_a, mass), demeanw(data_b, mass), mass=mass)    
     return gram / mass.sum()
 
 def vecnormw(
@@ -555,32 +557,32 @@ def cdistw(
     np.ndarray
         The mass-weighted distance matrix of shape ``(n_maps_a, n_maps_b)``.
     """
-    a, b = np.asarray(data_a), np.asarray(data_b)
-    target_ndim = (a.ndim - 1) + (b.ndim - 1)
+    n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
+    mass = _process_mass_matrix(mass, n_verts)
+    target_ndim = (data_a.ndim - 1) + (data_b.ndim - 1)
 
     match metric:
         case 'sqeuclidean':
-            ssqwa = _pad_dims_right(dotw(a, mass=mass), target_ndim)
-            ssqwb = dotw(b, mass=mass)
-            gramd = gramw(a, b, mass=mass)
+            ssqwa = _pad_dims_right(dotw(data_a, mass=mass), target_ndim)
+            ssqwb = dotw(data_b, mass=mass)
+            gramd = gramw(data_a, data_b, mass=mass)
             D = ssqwa + ssqwb - 2 * gramd
 
         case 'euclidean':
-            D = np.sqrt(cdistw(a, b, mass, 'sqeuclidean'))
+            D = np.sqrt(cdistw(data_a, data_b, mass, 'sqeuclidean'))
             
         case 'cosine':
-            Num = gramw(a, b, mass=mass)
-            DenX = _pad_dims_right(vecnormw(a, mass, 2), target_ndim)
-            DenY = vecnormw(b, mass, 2)
+            Num = gramw(data_a, data_b, mass=mass)
+            DenX = _pad_dims_right(vecnormw(data_a, mass, 2), target_ndim)
+            DenY = vecnormw(data_b, mass, 2)
             D = 1 - Num / (DenX * DenY)
             
         case 'correlation':
-            D = cdistw(demeanw(a, mass), demeanw(b, mass), mass, 'cosine')
+            D = cdistw(demeanw(data_a, mass), demeanw(data_b, mass), mass, 'cosine')
             
         case _:
-            n_verts = _check_n_verts(a=a, b=b)
             areas = _process_area_vector(mass, n_verts)
-            D = scipy_cdist(a, b, metric=metric, w=areas)
+            D = scipy_cdist(data_a, data_b, metric=metric, w=areas)
 
     return np.maximum(D, 0)
 
@@ -693,21 +695,20 @@ def lstsqw(
     is more efficient and numerically stable. Note that for lumped (diagonal) mass, L = Lᵀ = √M
     (element-wise).
     """
-    a, b = data_a, data_b
-    n_verts = _check_n_verts(a=a, b=b, mass=mass)
+    n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
     mass = _process_mass_matrix(mass, n_verts)
 
-    # concatenate both data arrays for efficient Cholesky multiplication
-    if a.ndim == 1:
-        a = a[:, None]
-    if b.ndim == 1:
-        b = b[:, None]
-    ab = np.concatenate([a, b], axis=1)
+    # (currently) we only support the same input shapes as np.linalg.lstsq
+    if data_a.ndim != 2:
+        raise ValueError(f"data_a must be 2D; got {data_a.ndim}D.")
+    if data_b.ndim not in (1, 2):
+        raise ValueError(f"data_b must be 1D or 2D; got {data_b.ndim}D.")
 
-    # multiply and unpack
+    # apply mass matrix to both a and b efficiently
+    ab = np.column_stack([data_a, data_b])
     LT_ab = _mult_by_cholesky(ab, mass, transpose=True)
-    LT_a = LT_ab[:, :a.shape[1]]
-    LT_b = LT_ab[:, a.shape[1]:]
+    LT_a, LT_b = np.hsplit(LT_ab, [data_a.shape[1]])
+    LT_b = np.reshape(LT_b, data_b.shape) # ensure shape is correct for 1D case
 
     # Get results from standard least squares solver
     return np.linalg.lstsq(LT_a, LT_b, rcond=rcond)
