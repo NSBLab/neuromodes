@@ -351,8 +351,9 @@ def varw(
         The area-weighted variance of shape ``(n_maps,)`` if ``keepdims=False``, or ``(1, n_maps)``
         if ``keepdims=True``.
     """
+    mass = _process_mass_matrix(mass, data.shape[0])
     out = dotw(demeanw(data, mass), mass=mass, keepdims=keepdims)
-    return out / mass.sum() if mass is not None else out / data.shape[0]
+    return out / mass.sum()
 
 def momentw(
     data: NDArray[np.floating],
@@ -384,7 +385,7 @@ def momentw(
         n_maps)`` if ``keepdims=True``.
     """
     if order == 1:
-        out = np.zeros(data.shape[1:], dtype=data.dtype)
+        out = np.zeros_like(data[1:])
         return np.expand_dims(out, axis=0) if keepdims else out
     elif order == 2:
         return varw(data, mass, keepdims=keepdims)
