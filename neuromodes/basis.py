@@ -5,26 +5,31 @@ geometric eigenmodes.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, overload
-from warnings import warn
 
 import numpy as np
+from scipy.sparse import diags
 
-from neuromodes.eigen import EigenData
-from neuromodes.stats import _create_mass_matrix, cdistw, lstsqw
+from neuromodes.stats import _dot_nd, _multiply_nd, cdistw, lstsqw
+from neuromodes.validation import (
+    _check_n_modes,
+    _check_n_verts,
+    _process_mass_matrix,
+    _process_mode_ids,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from typing import Any, Literal, TypeAlias
+    from typing import Literal, TypeAlias
 
     from numpy.typing import NDArray
     from scipy.sparse import csc_matrix
     from scipy.spatial.distance import _MetricCallback, _MetricKind
 
-    from neuromodes.eigen import _CheckKind
+    # from neuromodes.validation import _IntSequenceKind, _SeqSequenceKind
+    from neuromodes.validation import ModeCountInput, ModeIdInput
 
-    _IntSequenceKind: TypeAlias = Sequence[int] | NDArray[np.integer]
-    _SeqSequenceKind: TypeAlias = Sequence[_IntSequenceKind] | NDArray[Any]
     _DecompositionKind: TypeAlias = Literal['project', 'regress']
 
 @overload
@@ -35,8 +40,7 @@ def decompose(
 	*,
     mass: csc_matrix | None = ...,
 	mode_counts: int | None = ...,
-	mode_ids: None = ...,
-	checks: _CheckKind | None = ...
+	mode_ids: None = ...
 ) -> NDArray[np.floating]: ...
 
 # 2. mode_counts is Sequence -> List of Arrays
@@ -47,12 +51,11 @@ def decompose(
 	method: _DecompositionKind = ...,
 	*,
     mass: csc_matrix | None = ...,
-	mode_counts: _IntSequenceKind,
-	mode_ids: None = ...,
-	checks: _CheckKind | None = ...
+	mode_counts: Sequence[int],
+	mode_ids: None = ...
 ) -> list[NDArray[np.floating]]: ...
 
-# 3. mode_ids is Sequence -> List of Arrays
+# 3. mode_ids is Sequence -> Arrays
 @overload
 def decompose(
     data: NDArray[np.floating],
@@ -61,19 +64,32 @@ def decompose(
 	*,
     mass: csc_matrix | None = ...,
 	mode_counts: None = ...,
-	mode_ids: _SeqSequenceKind,
-	checks: _CheckKind | None = ...
+	mode_ids: Sequence[int]
+) -> NDArray[np.floating]: ...
+
+# 3. mode_ids is Sequence[Sequence] -> List of Arrays
+@overload
+def decompose(
+    data: NDArray[np.floating],
+	emodes: NDArray[np.floating],
+	method: _DecompositionKind = ...,
+	*,
+    mass: csc_matrix | None = ...,
+	mode_counts: None = ...,
+	mode_ids: Sequence[Sequence[int]]
 ) -> list[NDArray[np.floating]]: ...
 
+# TODO P3: add `integrate` option like LaPy for when data are already mass-corrected
+# TODO P4? add support for data=None which is equivalent to data=speye(n_verts)
+# TODO P4: add type hints for data to be csc
 def decompose(
     data: NDArray[np.floating],
     emodes: NDArray[np.floating],
     method: _DecompositionKind = 'project',
     *,
     mass: csc_matrix | None = None,
-    mode_counts: _IntSequenceKind | int | None = None,
-    mode_ids: _SeqSequenceKind | None = None,
-    checks: _CheckKind | None = None,  
+    mode_counts: ModeCountInput | None = None,
+    mode_ids: ModeIdInput | None = None
 ) -> NDArray[np.floating] | list[NDArray[np.floating]]:
     """
     Calculate the decomposition of the given data onto a basis set.
@@ -92,8 +108,7 @@ def decompose(
     method : str, optional
         The method used for the decomposition, either ``'project'`` or ``'regress'``. Note that
         ``'project'`` is faster and more accurate, while ``'regress'`` should only be used when
-        ``data`` contains missing values (NaNs; see Notes). The methods are otherwise equivalent.
-        Default is ``'project'``.
+        ``emodes`` does not form an orthonormal basis.
     mass : array-like, optional
         The mass matrix of shape ``(n_verts, n_verts)``. If vectors are orthonormal in Euclidean
         space, leave as ``None``. See :func:`eigen.is_orthonormal_basis` for more details. Default
@@ -106,8 +121,6 @@ def decompose(
     mode_ids : array-like, optional
         The indices of the modes to be used for reconstruction, overriding ``mode_counts``. If
         ``None``, all modes are used. Default is ``None``.
-    checks : str or bool, optional
-        Whether to validate arguments prior to analysis. Default is ``None``.
 
     Returns
     -------
@@ -121,122 +134,79 @@ def decompose(
         If ``method`` is not ``'project'`` or ``'regress'``.
     ValueError
         If ``method`` is ``'project'`` and ``data`` contains NaNs.
-
-    Notes
-    -----
-    If ``data`` contains NaNs, these will be disregarded prior to decomposition (via
-    ``method='regress'``) by removing corresponding entries from ``data``, ``emodes``, and ``mass``.
-    Note that extreme values may accumulate in the reconstructed data at these vertices, where data
-    provides no constraint. Consider instead interpolating missing data prior to decomposition.
     """
     # Format / validate inputs
-    if method not in ['project', 'regress']:
-        raise ValueError(f"Invalid method '{method}'; must be 'project' or 'regress'.")
-    
-    if checks is None:
-        checks = True if method == 'project' else 'maps'
-    if checks is not False: 
-        ved = EigenData(emodes=emodes, mass=mass, data=data, checks=checks)
-        emodes, mass, data = ved.emodes, ved.mass, ved.data
-
-    mass = _create_mass_matrix(mass, data.shape[0])
-
+    mass = _process_mass_matrix(mass, data.shape[0])
+    n_verts = _check_n_verts(data=data, emodes=emodes, mass=mass)
     mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, emodes.shape[1])
-    n_modes = [len(x) for x in mode_ids]
 
     # Manipulate input/output shapes
-    output_shapes = [(i,) + data.shape[1:] for i in n_modes]
-    coeffs = [np.empty(shape, dtype=data.dtype) for shape in output_shapes]
-    data_2d = data.reshape(data.shape[0], -1) # guaranteed 2d
-    
-    # Handle NaNs with 'regress' by masking out afflicted vertices (separately for each NaN pattern)
-    data_isnan = np.isnan(data_2d)
-    if np.any(data_isnan):
-        if method == 'project':
-            raise ValueError("data contains NaNs; use method='regress' to mask out afflicted "
-                             "vertices prior to decomposition, or consider interpolating missing "
-                             "data.")
-        # method == 'regress'
-        if checks is True or checks == 'maps':
-            warn("NaN values detected in data; these will be disregarded during decomposition "
-                    "by masking corresponding vertices from data, emodes, and mass. This may lead "
-                    "to extreme values in affected areas of the reconstructed data. Consider "
-                    "instead interpolating missing data prior to decomposition.")
-        masks, mask_indices = np.unique(~data_isnan, axis=1, return_inverse=True)
-    elif method == 'regress':
-        # Keep all vertices
-        masks = np.ones((data_2d.shape[0], 1), dtype=bool)
-        mask_indices = np.zeros(data_2d.shape[1], dtype=int)
+    # output_shapes = [(len(m),) + data.shape[1:] for m in mode_ids]
+    coeffs = [np.empty((len(m),) + data.shape[1:], dtype=data.dtype) for m in mode_ids]
 
-    # TODO : consider adding a method that does fitting/param estimation (like lstsqw) but using 
-    # full (consistent) mass matrix (not just vertex areas). solvew?
     if method == 'project': 
         # Find the unique mode IDs requested, and the inverse mapping back to mode_ids
         unique_mids, inv = np.unique(np.concatenate(mode_ids), return_inverse=True)
         inv = np.split(inv, np.cumsum([len(m) for m in mode_ids[:-1]])) # back in the same list pattern as mode_ids
         
-        # For each nan/inf pattern, get the coeffs for all the unique modes
-        coeffs_all = emodes[:, unique_mids].T @ (mass @ data_2d) 
+        # Get the coeffs for all the unique modes
+        coeffs_all = _multiply_nd(_dot_nd(emodes[:, unique_mids], mass), data)
         
         # Map the unique results back to the specific mode_ids requested
         for j, idxs in enumerate(inv):
-            coeffs[j] = coeffs_all[idxs, :].reshape(output_shapes[j])
+            coeffs[j] = coeffs_all[idxs]
 
     elif method == 'regress':
+        # Find all the nan patterns
+        data_2d = data.reshape(n_verts, -1) # guaranteed 2d
+
         # Have to loop over each set of mode indices
-        for j in range(len(mode_ids)):
-            coeffs_current = np.empty((n_modes[j], data_2d.shape[1]), dtype=data.dtype)
-            # as well as each NaN pattern
-            for i, mask in enumerate(masks.T):
-                # Get indices of maps with this NaN/Inf pattern
-                # Remove verts with NaNs/Inf in this group from data and emodes
-                # Calculate coefficients for subset of data
-                map_indices = np.where(mask_indices == i)[0]
-                coeffs_current[:, map_indices] = lstsqw(
-                    emodes[mask][:, mode_ids[j]],
-                    data_2d[mask][:, map_indices],
-                    mass=mass[mask][:, mask]
-                )[0]
-            coeffs[j] = coeffs_current.reshape(output_shapes[j])
+        # TODO: if coeffs do not change
+        for j, mids in enumerate(mode_ids):
+            coeffs[j] = lstsqw(emodes[:, mids], data_2d, mass=mass)[0].reshape(coeffs[j].shape)
+    else: 
+        raise ValueError(f"Invalid method '{method}'; must be 'project' or 'regress'.")
 
     return coeffs[0] if squeeze_output else coeffs # convert back to array if mode_counts was None/scalar
 
+# TODO P1? add checks to ensure that coeffs and mode_ids/mode_counts are compatible 
+# (namely that len(mode_ids) == len(coeffs) and coeffs[j].shape[0] == len(mode_ids[j]) for all j)
+
+@overload
 def reconstruct(
+    coeffs: NDArray[np.floating],
     emodes: NDArray[np.floating],
-    data: NDArray[np.floating] | None = None,
-    coeffs: list[NDArray[np.floating]] | NDArray[np.floating] | None = None,
-    method: _DecompositionKind = 'project',
-    mass: csc_matrix | None = None,
-    mode_counts: _IntSequenceKind | int | None = None,
-    mode_ids: _SeqSequenceKind | None = None,
-    checks: _CheckKind | None = None
-) -> NDArray[np.floating]:
+    mode_counts: ModeCountInput | None = ...,
+    mode_ids: ModeIdInput | None = ...,
+) -> NDArray[np.floating]: ...
+
+@overload
+def reconstruct(
+    coeffs: list[NDArray[np.floating]],
+    emodes: NDArray[np.floating],
+    mode_counts: ModeCountInput | None = ...,
+    mode_ids: ModeIdInput | None = ...,
+) -> list[NDArray[np.floating]]: ...
+
+def reconstruct(
+    coeffs: NDArray[np.floating] | list[NDArray[np.floating]],
+    emodes: NDArray[np.floating],
+    mode_counts: ModeCountInput | None = None,
+    mode_ids: ModeIdInput | None = None,
+) -> NDArray[np.floating] | list[NDArray[np.floating]]:
     """
     Calculate the reconstruction of the given independent data using the provided orthonormal
     vectors (e.g., geometric eigenmodes).
 
     Parameters
     ----------
-    emodes : array-like
-        The basis vectors array of shape ``(n_verts, n_modes)``, where ``n_modes`` is the number of
-        vectors.
-    data : array-like
-        The empirical data array of shape ``(n_verts, ...)``, where ``n_verts`` is the number of
-        vertices and additional axes represent maps to be decomposed independently. If ``None``,
-        ``coeffs`` must be provided. Default is ``None``.
     coeffs : array-like, optional
         The modal coefficients array of shape ``(n_modes, ...)`` or ``list of (n_modes, ...)``
         arrays, obtained from the decomposition. If ``None``, ``data`` must be provided. Default is
         ``None``.
-    method : str, optional
-        The method used for the decomposition, either ``'project'`` or ``'regress'``. Note that
-        ``'project'`` is faster and more accurate, while ``'regress'`` should only be used when
-        ``data`` contains missing values (NaNs; see Notes). The methods are otherwise equivalent.
-        Default is ``'project'``.
-    mass : array-like, optional
-        The mass matrix of shape ``(n_verts, n_verts)``. If vectors are orthonormal in Euclidean
-        space, leave as ``None``. See :func:`eigen.is_orthonormal_basis` for more details. Default
-        is ``None``.
+    emodes : array-like
+        The basis vectors array of shape ``(n_verts, n_modes)``, where ``n_modes`` is the number of
+        vectors.
     mode_counts : array-like, optional
         The sequence of vectors to be used for reconstruction, of shape ``(n_recons,)``. For
         example, ``mode_counts=np.array([10,20,30])`` will run three analyses: with the first 10
@@ -246,8 +216,6 @@ def reconstruct(
         The indices of the modes to be used for reconstruction, overriding ``mode_counts``. If
         ``None``, all modes are used. Default is ``None``.
         Default is ``None``.
-    checks : str or bool, optional
-        Whether to validate arguments prior to analysis. Default is ``True``.
 
     Returns
     -------
@@ -262,60 +230,85 @@ def reconstruct(
     ------
     ValueError
         If neither or both of ``data`` and ``coeffs`` are provided.
-
-    Notes
-    -----
-    If ``data`` contains NaNs, these will be disregarded prior to decomposition (via
-    ``method='regress'``) by removing corresponding entries from ``data``, ``emodes``, and ``mass``.
-    Note that extreme values may accumulate in the reconstructed data at these vertices, where data
-    provides no constraint. Consider instead interpolating missing data prior to decomposition.
     """
-    # Format / validate inputs
-    if checks is None:
-        if method == 'regress':
-            checks = 'maps'
-        else:
-            checks = True
-    if checks is not False:
-        ved = EigenData(emodes=emodes, mass=mass, data=data, checks=checks)
-        emodes, mass, data = ved.emodes, ved.mass, ved.data
-
-    # This should stay here as it needs to be run in both coefficients and data modes
     mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, emodes.shape[1])
 
-    # Validate that exactly one of coefficients/data is provided & decompose if only data is provided
-    if coeffs is not None and data is not None:
-        raise ValueError("Exactly one of 'coefficients' or 'data' must be provided.")
-    elif coeffs is not None:
-        if isinstance(coeffs, np.ndarray): # equivalent to `if squeeze_output`, but keeps pyright happy
-            coeffs = [coeffs]
-    elif data is not None: # coefficients will never be squeezed in this case (as mode_ids is passed)
-        coeffs = decompose(data, emodes, method=method, mass=mass, mode_ids=mode_ids, checks=False)
-    else: # neither provided (this order keeps pyright happy)
-        raise ValueError("Exactly one of 'coefficients' or 'data' must be provided.")
-    n_recons = len(coeffs)
-
-    # Main computation 
-    recon_3d_shape = (emodes.shape[0], int(np.prod(coeffs[0].shape[1:])), n_recons)
-    recon_3d = np.empty(recon_3d_shape, dtype=coeffs[0].dtype)
-    for j, mids in enumerate(mode_ids):
-        recon_3d[:, :, j] = emodes[:, mids] @ coeffs[j].reshape(len(mids), -1) # convert to col vec if 1D
-
-    # Reshape outputs
-    if squeeze_output: 
-        recon_nd_shape = (emodes.shape[0],) + coeffs[0].shape[1:] 
+    if squeeze_output and isinstance(coeffs, np.ndarray): # mode_counts is None or scalar, so coeffs is a single array
+        recon_nd = _multiply_nd(emodes[:, mode_ids[0]], coeffs)
+    elif squeeze_output: 
+        raise ValueError("`coeffs` must be an array (not a list) if mode_counts is None or scalar, or mode_ids is a Sequence[int].")
+    elif isinstance(coeffs, list):
+        recon_nd = [_multiply_nd(emodes[:, mids], coeffs[j]) for j, mids in enumerate(mode_ids)]
     else: 
-        recon_nd_shape = (emodes.shape[0],) + coeffs[0].shape[1:] + (n_recons,)
-    recon_nd = recon_3d.reshape(recon_nd_shape)
-
+        raise ValueError("`coeffs` must be a list (not an array) if mode_counts is Sequence[int], or mode_ids is a Sequence[Sequence[int]].")
     return recon_nd
 
+# TODO P1: add to EigenSolver
+# TODO P2: add support for data=None which is equivalent to data=speye(n_verts)
+# TODO P3: add `integrate` option like LaPy for when data are already mass-corrected
+def filter_spectrum(
+    data: NDArray[np.floating], 
+    emodes: NDArray[np.floating], 
+    evals: NDArray[np.floating], 
+    transfer_function: Callable[[NDArray[np.floating]], NDArray[np.floating] | csc_matrix] = lambda evals: np.ones_like(evals), 
+    mass: csc_matrix | None = None, 
+    method: _DecompositionKind = 'project',
+    mode_ids: ModeIdInput | None = None, 
+    mode_counts: ModeCountInput | None = None,
+) -> NDArray[np.floating]:
+    """
+    TODO
+    filter should be a function that takes in the vector of eigenvalues and returns either
+    (i) a vector of the same length (which will be converted to a diagonal matrix), or 
+    (ii) a numpy or scipy.sparse square matrix of shape of the same length.
+    Note that only the corresponding modes in mode_ids/mode_counts will be used for each iteration.
+
+    if mode_counts or mode_ids are used to request a single reconstruction, 
+    the output will be an array of the same shape as data. 
+    if mode_counts or mode_ids are used to request multiple reconstructions,
+    the output will be an array of shape (*data.shape, n_recons)
+    """
+
+    # check n_verts and check_mass are inside decompose, so we don't need to do them here
+    n_modes = _check_n_modes(emodes=emodes, evals=evals)
+    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
+
+    coeffs = decompose(data, emodes, method=method, mass=mass, mode_ids=mode_ids)
+
+    filtered_evals = transfer_function(evals)
+    if filtered_evals.ndim == 1:
+        filtered_evals = diags(filtered_evals, dtype=evals.dtype).tocsc()
+    if (filtered_evals.shape is None 
+        or filtered_evals.shape != (n_modes, n_modes)): 
+        raise ValueError(
+            f"Transfer function output must be a square matrix of shape ({n_modes}, {n_modes}) (or "
+            f"a vector of shape ({n_modes},) to represent a diagonal matrix); got shape "
+            f"{filtered_evals.shape}."
+            )
+    filtered_emodes = _multiply_nd(emodes, filtered_evals)
+
+    output = np.empty(
+        (*data.shape, len(mode_ids)), 
+        dtype=np.result_type(data, emodes, filtered_evals)
+        )
+
+    for j, mids in enumerate(mode_ids):
+        output[..., j] = _multiply_nd(filtered_emodes[:, mids], coeffs[j])
+
+    if squeeze_output:
+        output = np.squeeze(output, axis=-1)
+
+    return output
+
+# TODO P5: support list input for recon (the output of reconstruct)
+# TODO P5: add keepdims
+# TODO P5: see if this can be rewritten with some kind of 'cdistw_diagonal' function
+# which finds the diagonal of the distance matrix without calculating the full matrix
 def calc_recon_error(
     data: NDArray[np.floating],
     recon: NDArray[np.floating],
     mass: csc_matrix | None = None,
     metric: _MetricCallback | _MetricKind = 'correlation',
-    checks: _CheckKind = 'maps',
     **cdist_kwargs
 ) -> NDArray[np.floating]:
     """
@@ -340,8 +333,6 @@ def calc_recon_error(
         The distance metric to use for calculating reconstruction error. Can be any metric accepted
         by ``scipy.spatial.distance.cdist``, or a custom metric function. Default is
         ``'correlation'``.
-    checks : str or bool, optional
-        Whether to validate arguments prior to analysis. Default is ``'maps'``.
     **cdist_kwargs
         Additional keyword arguments to be passed to ``scipy.spatial.distance.cdist`` when
         calculating reconstruction error.
@@ -359,11 +350,9 @@ def calc_recon_error(
         If ``data`` and ``recon`` have incompatible shapes.
     """
 
-    # Format / validate checks
-    if checks is not False: 
-        ved = EigenData(mass=mass, data=(data, recon), checks=checks)
-        mass = ved.mass
-        data, recon = ved.data
+    n_verts = _check_n_verts(data=data, recon=recon, mass=mass)
+    result_dtype = np.result_type(data, recon)
+    mass = _process_mass_matrix(mass, n_verts=n_verts, dtype=result_dtype)
 
     # Get and check data/recon shapes
     data_shape = data.shape
@@ -381,11 +370,11 @@ def calc_recon_error(
         n_recons = recon_shape[-1]
 
     # Main computation
-    data_2d = data.reshape(data.shape[0], -1)
-    recon_3d = recon.reshape(recon.shape[0], -1, n_recons)
+    data_2d = data.reshape(n_verts, -1)
+    recon_3d = recon.reshape(n_verts, -1, n_recons)
 
     error_2d_shape = (data_2d.shape[1],) + (n_recons,)
-    recon_error_2d = np.empty(error_2d_shape, dtype=data.dtype)
+    recon_error_2d = np.empty(error_2d_shape, dtype=result_dtype)
     for i in range(data_2d.shape[1]):
         recon_error_2d[i, :] = cdistw(
             data_2d[:, [i]], recon_3d[:, i, :], mass=mass, metric=metric, **cdist_kwargs
@@ -393,31 +382,3 @@ def calc_recon_error(
 
     recon_error = recon_error_2d.reshape(recon.shape[1:])
     return recon_error
-
-def _process_mode_ids(
-    mode_counts: _IntSequenceKind | int | None,
-    mode_ids: _SeqSequenceKind | None,
-    n_modes: int
-) -> tuple[_SeqSequenceKind, bool]:
-    """
-    Process mode_counts and mode_ids into a consistent format for use in decompose/reconstruct.
-    """
-    # mode_counts is just shorthand for mode_ids
-    # If mode_counts is provided, reformat into mode_ids
-    if mode_counts is not None and mode_ids is not None:
-        raise UserWarning("Both mode_counts and mode_ids provided; mode_counts will be ignored.")
-    
-    if isinstance(mode_ids, (list, tuple, np.ndarray)):
-        output = mode_ids
-    elif mode_ids is not None: 
-        raise ValueError("mode_ids must be a list or tuple of arrays of mode indices.")
-    elif mode_counts is None:
-        output = (np.arange(n_modes),)
-    elif isinstance(mode_counts, int):
-        output = (np.arange(mode_counts),)
-    else: 
-        output = [np.arange(mc) for mc in mode_counts]
-    
-    squeeze_output = (mode_ids is None) and (mode_counts is None or isinstance(mode_counts, int))
-
-    return output, squeeze_output

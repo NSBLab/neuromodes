@@ -5,22 +5,32 @@ Module for generating models of cortical structural connectomes.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from warnings import warn
 
 import numpy as np
 
-from neuromodes.eigen import EigenData
+from neuromodes.stats import _dot_nd, _multiply_nd
+from neuromodes.validation import (
+    _check_n_modes,
+    _check_n_verts,
+    _process_mass_matrix,
+    _process_mode_ids,
+)
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
+    from scipy.sparse import csc_matrix
 
-    from neuromodes.eigen import _CheckKind
+    from neuromodes.validation import ModeCountInput, ModeIdInput
 
 def compute_gem(
     emodes: NDArray[np.floating],
     evals: NDArray[np.floating],
     r: float = 9.53,
-    k: int = 108,
-    checks: _CheckKind = 'shape'
+    mass: csc_matrix | None = None,
+    mode_counts: ModeCountInput | None = None,
+    mode_ids: ModeIdInput | None = None,
+    weighted_pinv: bool = True
 ) -> NDArray[np.floating]:
     """
     Generate a model structural connectome using the Geometric Eigenmode Model [1]_.
@@ -34,11 +44,9 @@ def compute_gem(
         The eigenvalues array of shape ``(n_modes,)``.
     r : float, optional
         Spatial scale parameter for the Green's function, in millimeters. Default is ``9.53``.
-    k : int, optional
-        Number of eigenmodes to use. Default is ``108``.
-    checks : bool, optional
-        Whether to validate types and shapes of ``emodes`` and ``evals`` before computation. Default
-        is ``True``.
+    k : int, optional # TODO P1 fix this to be mode_counts
+        Number of eigenmodes to use. Default is ``None``. To use the optimal results as derived in 
+        [1]_, set ``mode_counts=108``.
 
     Returns
     -------
@@ -71,27 +79,34 @@ def compute_gem(
         cortical connectomes. BioRxiv. https://doi.org/10.1101/2025.09.17.676944
     """
     # Format / validate arguments
-    if checks is not False:
-        ved = EigenData(emodes=emodes, evals=evals, checks=checks)
-        emodes, evals = ved.emodes, ved.evals
+    if r < 0:
+        raise ValueError("Parameter r must be a non-negative number.")
+    n_verts = _check_n_verts(emodes=emodes, mass=mass)
+    n_modes = _check_n_modes(emodes=emodes, evals=evals)
+    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
 
-    r = float(r)
-    n_modes = emodes.shape[1]
-    if r <= 0:
-        raise ValueError("Parameter r must be a positive number.")
-    if k != int(k) or k <= 0 or k > n_modes:
-        raise ValueError(f"Parameter k must be an integer in the range [1, n_modes = {n_modes}].")
+    output_dtype = np.result_type(emodes, evals)
 
-    # Compute the Geometric Eigenmode Model
-    denom = 1/(1 + evals[:k] * r**2)
-    gem = emodes[:, :k] @ (denom[:, np.newaxis] * np.linalg.pinv(emodes[:, :k]))
+    if weighted_pinv: 
+        mass = _process_mass_matrix(mass, n_verts, dtype=output_dtype)
+    elif mass is not None:
+        warn("Mass matrix provided but weighted_pinv is False; mass will be ignored.", UserWarning)
 
-    # Replace diagonal and negative values with zero
-    np.fill_diagonal(gem, 0)
-    gem = np.maximum(gem, 0)
+    # Main
+    out = np.empty((n_verts, n_verts, len(mode_ids)), dtype=output_dtype)
+    filtered_emodes = emodes / (1 + evals * r**2)
+    for j, mids in enumerate(mode_ids): 
+        if weighted_pinv:
+            assert mass is not None # appease pyright
+            c = _dot_nd(emodes[:, mids], mass)
+        else: 
+            c = np.linalg.pinv(emodes[:, mids])
 
-    # Symmetrise
-    gem = (gem + gem.T) / 2
+        curr = _multiply_nd(filtered_emodes[:, mids], c)
+        np.fill_diagonal(curr, 0)
+        curr = np.maximum(curr, 0)
+        curr = (curr + curr.T) / 2
 
-    # Normalise
-    return gem / np.max(gem)
+        out[:, :, j] = curr / np.max(curr)
+
+    return out.squeeze(axis=-1) if squeeze_output else out

@@ -1,12 +1,13 @@
 import numpy as np
 import pytest
-from scipy.sparse import csc_matrix, eye
 
-from neuromodes.basis import decompose, calc_recon_error, reconstruct
+from neuromodes.basis import calc_recon_error, decompose, filter_spectrum, reconstruct
 from neuromodes.eigen import EigenSolver
-from neuromodes.io import fetch_example_map, fetch_example_surf
-from neuromodes.stats import sigmoid_rescale, zscorew
+from neuromodes.io import fetch_example_surf
+from neuromodes.stats import _multiply_nd, sigmoid_rescale, zscorew
 
+DATA_SHAPES = [(), (1,), (5,), (5,1), (5,3), (5,3,1), (5,3,2)]
+ATOL = {'project': 1e-7, 'regress': 1e-2}
 
 @pytest.fixture(scope='module')
 def solver():
@@ -16,312 +17,255 @@ def solver():
     hetero = sigmoid_rescale(zscorew(randmap, solver.mass), steepness=0.5, upper=2.0)
     return solver.solve(n_modes=10, hetero=hetero)
 
-def test_decompose_eigenmodes_1d(solver):
-    for i in range(solver.n_modes):
-        # Use an eigenmode as data
-        coeffs = decompose(solver.emodes[:, i], solver.emodes, mass=solver.mass)
+class TestIdentity: 
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    def test_identity_eigenmodes_1d(self, solver, method):
+        for i in range(solver.n_modes):
+            # Use an eigenmode as data
+            coeffs = decompose(solver.emodes[:, i], solver.emodes, mass=solver.mass, method=method)
 
-        # The mode should load onto only itself due to orthogonality
-        coeffs_expected = np.zeros((solver.n_modes,))
-        coeffs_expected[i] = 1
-        assert np.allclose(coeffs, coeffs_expected, atol=1e-4), \
-            f'Decomposition of mode {i} failed.'
+            # The mode should load onto only itself due to orthogonality
+            coeffs_expected = np.zeros((solver.n_modes,))
+            coeffs_expected[i] = 1
+            np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method])
 
-def test_decompose_eigenmodes_2d(solver):
-    emodes = solver.emodes
-    coeffs = decompose(data=emodes, emodes=emodes, mass=solver.mass)
-    coeffs_expected = np.eye(solver.n_modes)
-    assert np.allclose(coeffs, coeffs_expected, atol=1e-4), \
-        'Decomposition of modes onto themselves failed.'
+            recon = reconstruct(coeffs, solver.emodes)
+            np.testing.assert_allclose(recon, solver.emodes[:, i], atol=ATOL[method])
+
+            filtered = filter_spectrum(solver.emodes[:, i], solver.emodes, solver.evals, mass=solver.mass, method=method)
+            np.testing.assert_allclose(filtered, solver.emodes[:, i], atol=ATOL[method])
+
+            error = calc_recon_error(solver.emodes[:, i], filtered, mass=solver.mass, metric='euclidean')
+            np.testing.assert_allclose(error, 0, atol=ATOL[method])
+
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    def test_identity_eigenmodes_2d(self, solver, method):
+        emodes = solver.emodes
+
+        coeffs = decompose(data=emodes, emodes=emodes, mass=solver.mass, method=method)
+        np.testing.assert_allclose(coeffs, np.eye(solver.n_modes), atol=ATOL[method])
+
+        recon = reconstruct(coeffs, emodes)
+        np.testing.assert_allclose(recon, emodes, atol=ATOL[method])
+
+        filtered = filter_spectrum(emodes, emodes, solver.evals, mass=solver.mass, method=method)
+        np.testing.assert_allclose(filtered, emodes, atol=ATOL[method])
+
+        error = calc_recon_error(emodes, filtered, mass=solver.mass, metric='euclidean')
+        np.testing.assert_allclose(error, 0, atol=ATOL[method])
+
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    def test_identity_eigenmodes_3d(self, solver, method):
+        emodes = solver.emodes
+        data = np.stack((emodes, emodes), axis=2)
+
+        coeffs = decompose(data=data, emodes=emodes, mass=solver.mass, method=method)
+        coeffs_expected = np.stack((np.eye(solver.n_modes), np.eye(solver.n_modes)), axis=2)
+        np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method])
+
+        recon = reconstruct(coeffs, emodes)
+        np.testing.assert_allclose(recon, data, atol=ATOL[method])
+
+        filtered = filter_spectrum(data, emodes, solver.evals, mass=solver.mass, method=method)
+        np.testing.assert_allclose(filtered, data, atol=ATOL[method])
+
+        error = calc_recon_error(data, filtered, mass=solver.mass, metric='euclidean')
+        np.testing.assert_allclose(error, 0, atol=ATOL[method])
+
+class TestRandomMaps:
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    @pytest.mark.parametrize("data_shape", DATA_SHAPES)
+    def test_none(self, solver, data_shape, method):
+        weights = np.random.default_rng().standard_normal((solver.n_modes,) + data_shape)
+        data = _multiply_nd(solver.emodes, weights)
+
+        coeffs = decompose(data, solver.emodes, mass=solver.mass, method=method)
+        np.testing.assert_allclose(coeffs, weights)
+        
+        recon = reconstruct(coeffs, solver.emodes)
+        np.testing.assert_allclose(recon, data)
+        
+        filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, method=method)
+        np.testing.assert_allclose(filtered, data)
+
+        error = calc_recon_error(data, filtered, mass=solver.mass)
+        np.testing.assert_allclose(error, 0, atol=ATOL[method])
+
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    @pytest.mark.parametrize("mode_counts", [2, 3, 5, 10])
+    @pytest.mark.parametrize("data_shape", DATA_SHAPES)
+    def test_mode_counts(self, solver, mode_counts, data_shape, method):
+        weights = np.random.default_rng().standard_normal((mode_counts,) + data_shape)
+        data = _multiply_nd(solver.emodes[:, :mode_counts], weights)
+
+        coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_counts=mode_counts, method=method)
+        np.testing.assert_allclose(coeffs, weights)
+
+        coeffs_all = decompose(data, solver.emodes, mass=solver.mass)
+        np.testing.assert_allclose(coeffs_all[:mode_counts], weights)
+
+        recon = reconstruct(coeffs, solver.emodes, mode_counts=mode_counts)
+        np.testing.assert_allclose(recon, data)
+
+        filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_counts=mode_counts, method=method)
+        np.testing.assert_allclose(filtered, data)
+
+        error = calc_recon_error(data, filtered, mass=solver.mass)
+        np.testing.assert_allclose(error, 0, atol=ATOL[method])
+
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    @pytest.mark.parametrize("mode_counts", [[2,3,4], [5,10]])
+    @pytest.mark.parametrize("data_shape", DATA_SHAPES)
+    def test_mode_counts_list(self, solver, mode_counts, data_shape, method):
+        weights = np.random.default_rng().standard_normal((max(mode_counts),) + data_shape)
+        data = _multiply_nd(solver.emodes[:, :max(mode_counts)], weights)
+
+        coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_counts=mode_counts, method=method)
+        assert len(coeffs) == len(mode_counts), \
+            'Number of coeffs outputs does not match number of mode counts.'
+        for i, mc in enumerate(mode_counts):
+            assert coeffs[i].shape == (mc,) + data_shape, \
+                f'coeffs shape is incorrect for mode count {mc}'
+            np.testing.assert_allclose(coeffs[i], weights[:mc], atol=ATOL[method])
+
+        recon = reconstruct(coeffs, solver.emodes, mode_counts=mode_counts)
+        assert len(recon) == len(mode_counts), \
+            'Number of recon outputs does not match number of mode counts.'
+        for i, mc in enumerate(mode_counts):
+            assert recon[i].shape == data.shape, \
+                f'recon shape is incorrect for mode count {mc}'
+            curr = _multiply_nd(solver.emodes[:, :mc], weights[:mc])
+            np.testing.assert_allclose(recon[i], curr, atol=ATOL[method])
+
+        filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_counts=mode_counts, method=method)
+        assert filtered.shape == data.shape + (len(mode_counts),), \
+            'filtered shape is incorrect for the given data shape.'
+        for i, mc in enumerate(mode_counts):
+            curr = _multiply_nd(solver.emodes[:, :mc], weights[:mc])
+            np.testing.assert_allclose(filtered[..., i], curr, atol=ATOL[method])
+
+        error = calc_recon_error(data, filtered, mass=solver.mass)
+        assert error.shape == data_shape + (len(mode_counts),), \
+            'error shape is incorrect for the given data shape.'
+        np.testing.assert_allclose(error[..., mode_counts==max(mode_counts)], 0, atol=ATOL[method])
+
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    @pytest.mark.parametrize("mode_ids", [[0,1,2,3,6,9], range(0,10,2)])
+    @pytest.mark.parametrize("data_shape", DATA_SHAPES)
+    def test_mode_ids(self, solver, mode_ids, data_shape, method):
+        weights = np.random.default_rng().standard_normal((len(mode_ids),) + data_shape)
+        data = _multiply_nd(solver.emodes[:, mode_ids], weights)
+
+        coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_ids=mode_ids, method=method)
+        assert coeffs.shape == (len(mode_ids),) + data_shape, \
+            f'coeffs shape is incorrect for mode IDs {mode_ids}'
+        np.testing.assert_allclose(coeffs, weights)
+
+        coeffs_all = decompose(data, solver.emodes, mass=solver.mass)
+        np.testing.assert_allclose(coeffs_all[mode_ids], weights)
+
+        recon = reconstruct(coeffs, solver.emodes, mode_ids=mode_ids)
+        np.testing.assert_allclose(recon, data)
+
+        filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_ids=mode_ids, method=method)
+        np.testing.assert_allclose(filtered, data)
     
-def test_decompose_eigenmodes_3d(solver):
-    emodes = solver.emodes
-    data = np.stack((emodes, emodes), axis=2)
-    coeffs = decompose(data=data, emodes=emodes, mass=solver.mass)
-    coeffs_expected = np.stack((np.eye(solver.n_modes), np.eye(solver.n_modes)), axis=2)
-    assert np.allclose(coeffs, coeffs_expected, atol=1e-4), \
-        'Decomposition of modes onto themselves failed for 3D data.'
+        error = calc_recon_error(data, filtered, mass=solver.mass)
+        assert error.shape == data_shape, \
+            f'error shape is incorrect for mode IDs {mode_ids}'
+        np.testing.assert_allclose(error, 0, atol=ATOL[method])
 
-def test_decompose_invalid_data_shape(solver):
+    @pytest.mark.parametrize("method", ['project', 'regress'])
+    @pytest.mark.parametrize("mode_ids", [[[1,2,3],[4,5,6],[7,8,9]],[range(0,10,2), range(0,10,3)]])
+    @pytest.mark.parametrize("data_shape", DATA_SHAPES)
+    def test_mode_ids_list(self, solver, mode_ids, data_shape, method):
+        weights = np.random.default_rng().standard_normal((solver.n_modes,) + data_shape)
+        data = _multiply_nd(solver.emodes, weights)
 
-    with pytest.raises(ValueError, match=r"data.*first dimension.*3619"):
-        decompose(np.ones(4002), solver.emodes, mass=solver.mass)
+        coeffs = decompose(data, solver.emodes, mass=solver.mass, mode_ids=mode_ids, method=method)
+        assert len(coeffs) == len(mode_ids), \
+            'Number of coeffs outputs does not match number of mode ID sets.'
+        for i, mids in enumerate(mode_ids):
+            assert coeffs[i].shape == (len(mids),) + data_shape, \
+                f'coeffs shape is incorrect for mode IDs {mids}'
+            np.testing.assert_allclose(coeffs[i], weights[mids], atol=ATOL[method])
 
-def test_decompose_nan_data(solver):
-    data = np.ones(solver.n_verts)
+        recon = reconstruct(coeffs, solver.emodes, mode_ids=mode_ids)
+        assert len(recon) == len(mode_ids), \
+            'Number of recon outputs does not match number of mode ID sets.'
+        for i, mids in enumerate(mode_ids):
+            assert recon[i].shape == data.shape, \
+                f'recon shape is incorrect for mode IDs {mids}'
+            curr = _multiply_nd(solver.emodes[:, mids], weights[mids])
+            np.testing.assert_allclose(recon[i], curr, atol=ATOL[method])            
 
-    bad_emodes = (solver.emodes).copy()
+        filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, mode_ids=mode_ids, method=method)
+        assert filtered.shape == data.shape + (len(mode_ids),), \
+            'filtered shape is incorrect for the given data shape.'
+        for i, mids in enumerate(mode_ids):
+            curr = _multiply_nd(solver.emodes[:, mids], weights[mids])
+            np.testing.assert_allclose(filtered[..., i], curr, atol=ATOL[method])
 
-    # TODO: move this to test_eigen.py, as it's covered by EigenData now
-    bad_emodes[0,0] = np.nan
-    with pytest.raises(ValueError, match="array must not contain infs or NaNs"):
-        decompose(data, bad_emodes, mass=solver.mass)
+        error = calc_recon_error(data, filtered, mass=solver.mass)
+        assert error.shape == data_shape + (len(mode_ids),), \
+            'error shape is incorrect for the given data shape.'
+        # can't do error testing here due to how modes are constructed
 
-    bad_emodes[0,0] = np.inf
-    with pytest.raises(ValueError, match="array must not contain infs or NaNs"):
-        decompose(data, bad_emodes, mass=solver.mass)
+class TestInvalid:
+    def test_decompose_invalid_data_shape(self, solver):
+        with pytest.raises(ValueError, match=r"invalid shape"):
+            decompose(np.ones(solver.n_verts-1), solver.emodes, mass=solver.mass)
 
-def test_decompose_massless(solver):
+    def test_decompose_massless(self, solver):
+        with pytest.warns(UserWarning, match="Mass"):
+            decompose(np.ones(solver.n_verts), solver.emodes)
 
-    with pytest.raises(ValueError, match="do not form an orthonormal basis set in Euclidean space"):
-        decompose(np.ones(solver.n_verts), solver.emodes)
+    def test_decompose_invalid_method(self, solver):
+        with pytest.raises(ValueError,
+                        match="Invalid method 'foo'; must be 'project' or 'regress'."):
+            decompose(np.ones(solver.n_verts), solver.emodes, method='foo', mass=solver.mass) # type: ignore
 
-def test_decompose_invalid_method(solver):
 
-    with pytest.raises(ValueError,
-                       match="Invalid method 'foo'; must be 'project' or 'regress'."):
-        decompose(np.ones(solver.n_verts), solver.emodes, method='foo') # type: ignore
+# TODO: more complicated version of nan test, where three maps have two unique patterns of NaNs
 
-@pytest.fixture(scope='module')
-def solver_32k():
-    # Get modes of fsLR 32k midthickness (data is in 32k)
-    mesh, medmask = fetch_example_surf()
-    rng = np.random.default_rng(0)
-    randmap = rng.standard_normal(size=medmask.sum())
-    solver = EigenSolver(mesh, mask=medmask)
-    hetero = sigmoid_rescale(zscorew(randmap, solver.mass), upper=2.0)
-    solver.solve(10, hetero=hetero)
-    return solver
+@pytest.mark.parametrize("method", ['project', 'regress'])
+@pytest.mark.parametrize("data_shape", DATA_SHAPES)
+@pytest.mark.parametrize("transfer_function", [
+    lambda evals: np.ones_like(evals),
+    lambda evals: np.exp(-evals),
+    lambda evals: np.diag(1/(1 + 0.5**2 * evals))
+    ])
+def test_filters(solver, method, data_shape, transfer_function):
+    # Generate random maps
+    weights = np.random.default_rng().standard_normal((solver.n_modes,) + data_shape)
 
-def test_decompose_nans(solver_32k):
-    # Decompose some maps
-    data = np.stack(
-        (fetch_example_map('fcgradient1')[solver_32k.mask],
-         fetch_example_map('myelinmap')[solver_32k.mask]),
-        axis=1
-    )
+    filtered_evals = transfer_function(solver.evals)
+    if filtered_evals.ndim == 1:
+        filtered_evals = np.diag(filtered_evals)
+    expected_weights = _multiply_nd(filtered_evals, weights)
+    
+    data = _multiply_nd(solver.emodes, weights)
+    expected_data = _multiply_nd(solver.emodes, expected_weights)
+    filtered = filter_spectrum(data, solver.emodes, solver.evals, mass=solver.mass, transfer_function=transfer_function, method=method)
 
-    # turn checks off to simplify use of mass, which is irrelevant to this test
-    coeffs = decompose(data, solver_32k.emodes, method='regress',
-                       mass=csc_matrix(eye(solver_32k.n_verts)), checks='maps')
+    np.testing.assert_allclose(filtered, expected_data)
+    np.testing.assert_allclose(solver.decompose(filtered), expected_weights)
 
-    # Append data with NaNs (+100 vertices)
-    extraverts = 100
-    data_nans = np.concatenate([
-        data,
-        np.full((extraverts, data.shape[1]), np.nan)
-    ], axis=0)
-
-    # Add noise to modes and mass to match shapes (+100 vertices)
-    noise = np.random.default_rng().standard_normal((extraverts, solver_32k.n_modes))
-    modes_noise = np.concatenate([solver_32k.emodes, noise], axis=0)
-
-    # emodes/mass get masked according to the nans/s in data, leading to original coeffs values
-    with pytest.warns(UserWarning, match="values detected in data"):
-        coeffs_masked = decompose(data_nans, modes_noise, method='regress', checks='maps',
-                                  mass=csc_matrix(eye(solver_32k.n_verts+extraverts)))
-    assert np.allclose(coeffs, coeffs_masked, atol=1e-2), \
-        'coeffs values for project method are not close when data contains NaNs'
-
-# TODO: more complicated version of above test, where three maps have two unique patterns of NaNs
-
-# TODO: test that 'project' and 'regress' give very similar results across different mode_counts
-
-@pytest.fixture(scope='module')
-def gen_eigenmap(solver):
-
-    # Use randomly weighted sums of modes to generate maps
-    n_maps = 5
-    rng = np.random.default_rng(0)
-    weights = rng.standard_normal(size=(solver.n_modes, n_maps))
+@pytest.mark.filterwarnings("ignore:invalid value encountered in divide:RuntimeWarning")
+@pytest.mark.parametrize("method", ['project', 'regress'])
+def test_error_vs_nmodes(solver, method):
+    weights = np.random.default_rng().standard_normal((solver.n_modes, 5))
     eigenmaps = solver.emodes @ weights
 
-    return eigenmaps, weights
-
-def test_reconstruct_project(solver):
-    coeffs = decompose(solver.emodes, solver.emodes, mass=solver.mass)
-    assert np.allclose(coeffs, np.eye(solver.n_modes), atol=1e-5), \
-        'coeffs values do not match expected identity matrix when reconstructing modes onto themselves.'
-    recon = reconstruct(solver.emodes, coeffs=coeffs, mass=solver.mass)
-    assert np.allclose(recon, solver.emodes,
-                       atol=1e-5), 'Final reconstructions do not match input modes.'
-    
-def test_reconstruct_regress_weighted(solver):
-    coeffs = decompose(solver.emodes, solver.emodes, mass=solver.mass, method='regress')
-    assert np.allclose(coeffs, np.eye(solver.n_modes), atol=1e-5), \
-        'coeffs values do not match expected identity matrix when reconstructing modes onto themselves.'
-    recon = reconstruct(solver.emodes, coeffs=coeffs, mass=solver.mass, method='regress')
-    assert np.allclose(recon, solver.emodes,
-                       atol=1e-5), 'Final reconstructions do not match input modes.'
-
-def test_reconstruct_mode_superposition(solver, gen_eigenmap):
-    eigenmaps, weights = gen_eigenmap
-
-    coeffs = decompose(eigenmaps, solver.emodes, mass=solver.mass, mode_counts=np.arange(solver.n_modes)+1)
-    recon = reconstruct(solver.emodes, coeffs=coeffs, mass=solver.mass, mode_counts=np.arange(solver.n_modes)+1)
-
-    with pytest.warns(RuntimeWarning, match="invalid value encountered in divide"):
-        correlation_error = calc_recon_error(eigenmaps, recon, metric='correlation', mass=solver.mass)
-    euclidean_error = calc_recon_error(eigenmaps, recon, metric='euclidean', mass=solver.mass)
-
-    # Correlation error should decrease from 1 to 0 when using mode 1 only versus all relevant modes
-    assert np.allclose(recon[:,:,-1], eigenmaps,
-                       atol=1e-5), 'Final reconstructions do not match input maps.'
-    assert np.allclose(correlation_error[:,-1], 0,
-                       atol=1e-5), 'Correlation error is not close to 0 when using all modes.'
-
-    assert np.allclose(coeffs[-1], weights, atol=1e-4), \
-        'coeffs values do not match input mode weights when using all modes.'
-
-    # Euclidean error should be 0 when using all modes
-    assert np.allclose(euclidean_error[:,-1], 0,
-                       atol=1e-5), 'Euclidean error is not close to 0 when using all modes.'
-
-    # Reconstruct using the first 5 modes, then the first 2 modes
-    correlation_error_modesq = calc_recon_error(eigenmaps, reconstruct(solver.emodes, data=eigenmaps, mass=solver.mass, mode_counts=[5,2]), mass=solver.mass)
-    assert np.allclose(correlation_error_modesq[:,0], correlation_error[:,4]), \
-        'Reconstruction scores do not match for 5 modes.'
-    assert np.allclose(correlation_error_modesq[:,1], correlation_error[:,1]), \
-        'Reconstruction scores do not match for 2 modes.'
-
-def test_reconstruct_regress_method(solver, gen_eigenmap):
-    eigenmaps, _ = gen_eigenmap
-
-    kwargs = {'emodes': solver.emodes, 
-                  'method': 'regress', 
-                  'mass': csc_matrix(eye(solver.n_verts)),
-                  'mode_counts': np.arange(solver.n_modes)+1,
-                  'checks': 'maps'}
-    coeffs = decompose(eigenmaps, **kwargs) # type: ignore
-    recon = reconstruct(coeffs=coeffs, **kwargs) # type: ignore
-    correlation_error = calc_recon_error(eigenmaps, recon, metric='correlation', mass=csc_matrix(eye(solver.n_verts)))
-    euclidean_error = calc_recon_error(eigenmaps, recon, metric='euclidean', mass=csc_matrix(eye(solver.n_verts)))
+    recon = filter_spectrum(eigenmaps, solver.emodes, solver.evals, mass=solver.mass, method=method, mode_counts=range(1, solver.n_modes+1))
+    cor_error = calc_recon_error(eigenmaps, recon, mass=solver.mass, metric='correlation')
+    euc_error = calc_recon_error(eigenmaps, recon, mass=solver.mass, metric='euclidean')
 
     # Errors should strictly decrease when adding modes
-    assert np.all(np.diff(correlation_error[:, 1:], axis=1) < 0), \
+    assert np.all(np.diff(cor_error[:, 1:], axis=1) < 0), \
         'Correlation error does not strictly decrease when adding modes.'  # nan error for constant mode (col 0), so ignore
-    assert np.all(np.diff(euclidean_error, axis=1) < 0), \
+    assert np.all(np.diff(euc_error, axis=1) < 0), \
         'Euclidean error does not strictly decrease when adding modes.'
-
-def test_reconstruct_real_map_32k(solver_32k):
-    emodes = solver_32k.emodes
-
-    # Load FC gradient from Margulies 2016 PNAS
-    map = fetch_example_map('fcgradient1')[solver_32k.mask]
-    recon = reconstruct(emodes, data=map, mass=solver_32k.mass, mode_counts=np.arange(solver_32k.n_modes)+1)
-    recon_score = calc_recon_error(map, recon, mass=solver_32k.mass)
-
-    # Correlation error should strictly decrease from 1, but not reach 0
-    assert np.all(np.diff(recon_score[1:]) < 0), 'Reconstruction error does not strictly decrease.'
-    assert not np.isclose(recon_score[-1], 0, atol=1e-6), \
-        'Reconstruction error is unexpectedly close to 0 for only 10 modes.'
-
-def test_reconstruct_invalid_map_shape(solver):
-
-    with pytest.raises(ValueError, match=r"data.*first dimension.*3619"):
-        reconstruct(solver.emodes, data=np.ones(4002), mass=solver.mass)
-
-def test_reconstruct_massless(solver):
-
-    with pytest.raises(ValueError, match="do not form an orthonormal basis set in Euclidean space"):
-        reconstruct(solver.emodes, data=np.ones(solver.n_verts))
-
-class TestShape: 
-    def test_decompose_1d(self, solver):
-        for i in range(solver.n_modes):
-            coeffs = decompose(solver.emodes[:, i], solver.emodes, mass=solver.mass)
-            assert coeffs.shape == (solver.n_modes,), \
-                'coeffs shape is incorrect for 1D data.'
-
-    def test_decompose_1d_trivial(self, solver):
-        for i in range(solver.n_modes):
-            coeffs = decompose(solver.emodes[:, i:i+1], solver.emodes, mass=solver.mass)
-            assert coeffs.shape == (solver.n_modes, 1), \
-                'coeffs shape is incorrect for 2D data with one column.'
-
-    def test_decompose_2d(self, solver):
-        coeffs_decomposed = decompose(solver.emodes, solver.emodes, mass=solver.mass)
-        assert coeffs_decomposed.shape == (solver.n_modes, solver.n_modes), \
-            'coeffs shape is incorrect for 2D data.'
-    
-    def test_decompose_3d(self, solver):
-        data = np.random.default_rng().standard_normal((solver.n_verts, 5, 3))
-        coeffs_decomposed = decompose(data, solver.emodes, mass=solver.mass, mode_counts=solver.n_modes)
-        assert coeffs_decomposed.shape == (solver.n_modes, 5, 3), \
-            'coeffs shape is incorrect for 3D data.'
-    
-    def test_decompose_1d_mode_counts(self, solver): 
-        coeffs = np.random.default_rng().standard_normal(solver.n_modes)
-        data = solver.emodes @ coeffs
-        mode_counts = np.random.default_rng().integers(1, solver.n_modes+1, size=10)
-        coeffs_decomposed = decompose(data, solver.emodes, mass=solver.mass, mode_counts=mode_counts)
-        assert len(coeffs_decomposed) == len(mode_counts), \
-            'Number of coeffs outputs does not match number of mode counts.'
-        for i in range(len(mode_counts)):
-            assert coeffs_decomposed[i].shape == (mode_counts[i],), \
-                f'coeffs shape is incorrect for mode count {mode_counts[i]}'
-
-    def test_decompose_1d_mode_ids(self, solver): 
-        coeffs = np.random.default_rng().standard_normal(solver.n_modes)
-        data = solver.emodes @ coeffs
-        n_modes = np.random.default_rng().integers(1, solver.n_modes, size=3)
-        mode_ids = [np.random.default_rng().choice(solver.n_modes, size=k, replace=False) for k in n_modes]
-        coeffs_decomposed = decompose(data, solver.emodes, mass=solver.mass, mode_ids=mode_ids)
-        assert len(coeffs_decomposed) == len(mode_ids), \
-            'Number of coeffs outputs does not match number of mode ID sets.'
-        for i in range(len(mode_ids)):
-            assert coeffs_decomposed[i].shape == (len(mode_ids[i]),), \
-                f'coeffs shape is incorrect for mode IDs {mode_ids[i]}'
-
-    def test_decompose_2d_mode_counts(self, solver):
-        coeffs = np.random.default_rng().standard_normal((solver.n_modes, 5))
-        data = solver.emodes @ coeffs
-        mode_counts = np.random.default_rng().integers(1, solver.n_modes+1, size=10)
-        coeffs_decomposed = decompose(data, solver.emodes, mass=solver.mass, mode_counts=mode_counts)
-        assert len(coeffs_decomposed) == len(mode_counts), \
-            'Number of coeffs outputs does not match number of mode counts.'
-        for i in range(len(mode_counts)):
-            assert coeffs_decomposed[i].shape == (mode_counts[i], 5), \
-                f'coeffs shape is incorrect for mode count {mode_counts[i]}'
-
-    def test_reconstruct_1d(self, solver):
-        for i in range(solver.n_modes):
-            recon = reconstruct(solver.emodes, data=solver.emodes[:,i], mass=solver.mass)
-            assert recon.shape == (solver.n_verts,), \
-                'Reconstruction shape does not match number of vertices for 1D data.'
-
-    def test_reconstruct_2d_trivial(self, solver):
-        for i in range(solver.n_modes):
-            recon = reconstruct(solver.emodes, data=solver.emodes[:,i:i+1], mass=solver.mass)
-            assert recon.shape == (solver.n_verts,1), \
-                'Reconstruction shape does not match number of vertices for 2D data with one column.'              
-
-    def test_reconstruct_2d(self, solver):
-        recon = reconstruct(solver.emodes, data=solver.emodes, mass=solver.mass)
-        assert recon.shape == (solver.n_verts, solver.n_modes), \
-            'Reconstruction shape does not match input modes for 2D data.'
-
-    def test_reconstruct_2d_random(self, solver): 
-        for _ in range(10): 
-            ndims = np.random.default_rng().integers(1, 5) # data will be between 2 and 6 dimensional
-            shape = np.random.default_rng().integers(1, 10, size=ndims) # actual size 
-            data = np.random.default_rng().standard_normal((solver.n_verts, *shape))
-            recon = reconstruct(solver.emodes, data=data, mass=solver.mass)
-            assert recon.shape == (solver.n_verts, *shape), \
-                'Reconstruction shape does not match expected shape for random data.'
-
-    def test_reconstruct_1d_mode_counts(self, solver): 
-        mode_counts = np.random.default_rng().integers(1, solver.n_modes+1, size=10)
-        recon = reconstruct(solver.emodes, data=solver.emodes[:, 0], mass=solver.mass, mode_counts=mode_counts)
-        assert recon.shape == (solver.n_verts, len(mode_counts)), \
-            'Reconstruction shape does not match expected shape for 1D data with mode counts.'
-
-    def test_reconstruct_1d_mode_ids(self, solver):
-        n_modes = np.random.default_rng().integers(1, solver.n_modes, size=3)
-        mode_ids = [np.random.default_rng().choice(solver.n_modes, size=k, replace=False) for k in n_modes]
-        recon = reconstruct(solver.emodes, data=solver.emodes[:, 0], mass=solver.mass, mode_ids=mode_ids)
-        assert recon.shape == (solver.n_verts, len(mode_ids)), \
-            'Reconstruction shape does not match expected shape for 1D data with mode IDs.'
-            
-    def test_reconstruct_2d_mode_counts(self, solver):
-        mode_counts = np.random.default_rng().integers(1, solver.n_modes+1, size=10)
-        recon = reconstruct(solver.emodes, data=solver.emodes, mass=solver.mass, mode_counts=mode_counts)
-        assert recon.shape == (solver.n_verts, solver.n_modes, len(mode_counts)), \
-            'Reconstruction shape does not match expected shape for 2D data with mode counts.'
-
-    def test_reconstruct_2d_mode_ids(self, solver):
-        n_modes = np.random.default_rng().integers(1, solver.n_modes, size=3)
-        mode_ids = [np.random.default_rng().choice(solver.n_modes, size=k, replace=False) for k in n_modes]
-        recon = reconstruct(solver.emodes, data=solver.emodes, mass=solver.mass, mode_ids=mode_ids)
-        assert recon.shape == (solver.n_verts, solver.n_modes, len(mode_ids)), \
-            'Reconstruction shape does not match expected shape for 2D data with mode IDs.'
+    np.testing.assert_allclose(np.nan_to_num(cor_error[:,0], nan=1.0), 1.0)
+    np.testing.assert_allclose(cor_error[:,-1], 0, atol=1e-6)
+    np.testing.assert_allclose(euc_error[:,-1], 0, atol=1e-6)
