@@ -356,7 +356,7 @@ def eigenstrap(
         groups=groups,
         seeds=seeds_rotate
     )
-    nulls = _multiply_nd(emodes[:, :n_modes] / sqrt_evals, tforms) # (n_verts, ..., n_maps)
+    nulls = _multiply_nd(emodes[:, :n_modes] / sqrt_evals, tforms) # (n_verts, ..., n_nulls)
 
     # Optional post-processing steps
     # Add residuals of reconstruction
