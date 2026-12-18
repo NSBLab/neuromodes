@@ -243,7 +243,8 @@ def _check_emodes_evals(
     # 5. Check eigenvalues are non-decreasing
     if np.any(np.diff(evals) < 0):
         raise ValueError("Eigenvalues must be sorted in non-decreasing order.")
-    
+
+# TODO P4 add support for dtypes
 def _process_parcellation_matrix(
     parcellation: csc_matrix | NDArray[np.integer], 
     mask: NDArray[np.bool] | None = None
