@@ -6,7 +6,7 @@ each vertex has Voronoi area/volume of 1.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, Literal, TypeVar, overload
 
 import numpy as np
 from scipy.sparse import csc_matrix, diags, issparse
@@ -25,16 +25,25 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy.spatial.distance import _MetricCallback, _MetricKind
 
+    T_Data = TypeVar("T_Data", csc_matrix, NDArray[np.floating])
+
+
 @overload
-def _multiply_nd( # pyright: ignore[reportOverlappingOverload]
-    A: csc_matrix, 
-    B: csc_matrix
+def _multiply_nd(
+    A: csc_matrix,
+    B: csc_matrix,
 ) -> csc_matrix: ...
 
 @overload
 def _multiply_nd(
-    A: csc_matrix | NDArray[np.floating], 
-    B: csc_matrix | NDArray[np.floating]
+    A: csc_matrix,
+    B: NDArray[np.floating],
+) -> NDArray[np.floating]: ...
+
+@overload
+def _multiply_nd(
+    A: NDArray[np.floating],
+    B: csc_matrix | NDArray[np.floating],
 ) -> NDArray[np.floating]: ...
     
 def _multiply_nd(
@@ -67,15 +76,21 @@ def _multiply_nd(
         raise TypeError(f"Unsupported types for _multiply_nd: {type(A)} and {type(B)}")
 
 @overload
-def _dot_nd( # pyright: ignore[reportOverlappingOverload]
-    A: csc_matrix, 
-    B: csc_matrix
+def _dot_nd(
+    A: csc_matrix,
+    B: csc_matrix,
 ) -> csc_matrix: ...
 
 @overload
 def _dot_nd(
-    A: csc_matrix | NDArray[np.floating], 
-    B: csc_matrix | NDArray[np.floating]
+    A: csc_matrix,
+    B: NDArray[np.floating],
+) -> NDArray[np.floating]: ...
+
+@overload
+def _dot_nd(
+    A: NDArray[np.floating],
+    B: csc_matrix | NDArray[np.floating],
 ) -> NDArray[np.floating]: ...
 
 def _dot_nd(
@@ -133,11 +148,14 @@ def _dot_diagonal_nd(
     np.ndarray
         The result of the dot product.
     """
+    _check_n_verts(a=a,b=b)
+
     if isinstance(a, np.ndarray) and isinstance(b, np.ndarray):
         out = np.einsum('v...,v...->...', 
                         _pad_dims_right(a, max(a.ndim, b.ndim)), 
                         _pad_dims_right(b, max(a.ndim, b.ndim))
                         )
+        out = np.asarray(out)
         if keepdims:
             out = np.expand_dims(out, axis=0)
         return out
@@ -210,14 +228,39 @@ def _dot_diagonal_nd(
 
     return out
 
+@overload
+def gramw(
+    data_a: csc_matrix,
+    data_b: csc_matrix | None = None,
+    *,
+    mass: csc_matrix | NDArray[np.floating] | None,
+) -> csc_matrix: ...
+
+@overload
+def gramw(
+    data_a: csc_matrix,
+    data_b: NDArray[np.floating],
+    *,
+    mass: csc_matrix | NDArray[np.floating] | None,
+) -> NDArray[np.floating]: ...
+
+@overload
 def gramw(
     data_a: NDArray[np.floating],
-    data_b: NDArray[np.floating] | None = None,
+    data_b: csc_matrix | NDArray[np.floating] | None = None,
+    *,
+    mass: csc_matrix | NDArray[np.floating] | None,
+) -> NDArray[np.floating]: ...
+    
+def gramw(
+    data_a: csc_matrix | NDArray[np.floating],
+    data_b: csc_matrix | NDArray[np.floating] | None = None,
     *,
     mass: csc_matrix | NDArray[np.floating] | None
-) -> NDArray[np.floating]:
+) -> csc_matrix | NDArray[np.floating]:
     """
-    Dot product between all brain maps (pairwise), equivalent to ``data.T @ (mass @ data_b)``.
+    Mass-weighted inner product between all brain maps (pairwise), equivalent to ``data_a.T @ (mass
+    @ data_b)``.
 
     Parameters
     ----------
@@ -242,16 +285,15 @@ def gramw(
     return _dot_nd(data_a, _multiply_nd(mass, data_b))
 
 def dotw(
-    data_a: NDArray[np.floating],
-    data_b: NDArray[np.floating] | None = None,
+    data_a: csc_matrix | NDArray[np.floating],
+    data_b: csc_matrix | NDArray[np.floating] | None = None,
     *,
     mass: csc_matrix | NDArray[np.floating] | None,
     keepdims: bool = False
 ) -> NDArray[np.floating]:
-    """Calculate the elementwise weighted dot product between spatial maps across axis 0.
-
-    Equivalent to ``np.sum(data_a * (mass @ data_b), axis=0)``. Trailing dimensions
-    beyond axis 0 are broadcasted automatically.
+    """
+    Mass-weighted inner products between corresponding brain maps (not pairwise), equivalent to
+    ``sum(data_a * (mass @ data_b), axis=0)``.
 
     Parameters
     ----------
@@ -259,7 +301,7 @@ def dotw(
         First set of spatial maps of shape ``(n_verts, ...)``.
     data_b : NDArray
         Second set of spatial maps of shape ``(n_verts, ...)``.
-    mass : csc_matrix or NDArray, optional
+    mass : csc_matrix or NDArray
         Mass matrix of shape ``(n_verts, n_verts)``.
     keepdims : bool, optional
         Whether to retain the contracted spatial dimension (axis 0) with length 1.
@@ -303,6 +345,7 @@ def meanw(
     areas = _process_area_vector(mass, data.shape[0], keepdims=keepdims)
     return _dot_nd(areas, data) / areas.sum() # np.float
 
+# TODO add support for sparse data
 def demeanw(
     data: NDArray[np.floating],
     mass: csc_matrix | NDArray[np.floating] | None
@@ -617,36 +660,6 @@ def pdistw(
         return scipy_squareform(D2, force='tovector', checks=False)
     return D2
 
-def solvew(
-    data_a: NDArray[np.floating],
-    data_b: NDArray[np.floating],
-    mass: csc_matrix | NDArray[np.floating] | None
-) -> NDArray[np.floating]:
-    """
-    Solves the weighted least squares problem using the normal equations (aᵀMa)x = aᵀMb, where
-    M is the mass matrix. See https://en.wikipedia.org/wiki/Weighted_least_squares#Motivation
-    for details. Consider instead using :func:`lstsqw` for a numerically stable approximation.
-
-    Parameters
-    ----------
-    data_a : array-like
-        The basis maps of shape ``(n_verts, n_maps_a)``.
-    data_b : array-like
-        The target maps of shape ``(n_verts, n_maps_b)``.
-    mass : array-like
-        The mass matrix, of shape ``(n_verts, n_verts)``.
-
-    Returns
-    -------
-    np.ndarray
-        The solution to the weighted least squares problem, of shape ``(n_maps_a, n_maps_b)``.
-    """
-    a, b = data_a, data_b
-    n_verts = _check_n_verts(a=a, b=b)
-    mass = _process_mass_matrix(mass, n_verts)
-    # Solves (a'Wa)x = (a'Wb)
-    return np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)
-
 def lstsqw(
     data_a: NDArray[np.floating],
     data_b: NDArray[np.floating],
@@ -655,8 +668,8 @@ def lstsqw(
 ) -> tuple[NDArray[np.floating], NDArray[np.floating], np.int32, NDArray[np.floating]]: 
     """
     Solve the linear system Ax = b, where A and b are sets of spatial maps (e.g., basis maps
-    and target maps, respectively), by minimising the mass-weighted squared L₂ norm 
-    (b-Ax)ᵀ M (b-Ax) (see Notes).
+    and target maps, respectively), by minimising the mass-weighted sum of squared residuals
+    (b-Ax)ᵀM(b-Ax) (see Notes).
 
     Parameters
     ----------
@@ -670,7 +683,7 @@ def lstsqw(
         Cut-off ratio for small singular values of ``data_a``. For the purposes of rank
         determination, singular values are treated as zero if they are smaller than ``rcond`` times
         the largest singular value of ``data_a``. The default uses the machine precision times
-        ``max(n_verts, n_maps_a)``. Passing -1 will use machine precision. 
+        ``max(n_verts, n_maps_a)``. Passing ``-1`` will use machine precision. 
 
     Returns
     -------
@@ -680,19 +693,18 @@ def lstsqw(
 
     Notes
     -----
-    For discretized spatial maps, we want to minimize the mass-weighted L₂ norm. By leveraging the
-    Cholesky decomposition of the symmetric positive definite mass matrix (M = LLᵀ), we can
-    transform the mass-weighted norm into a typical Euclidean norm:
+    For discretized spatial maps, we want to minimize the mass-weighted sum of squared residuals. By
+    leveraging a Cholesky-like decomposition of the symmetric positive definite mass matrix (M =
+    FFᵀ), we can transform the mass-weighted sum of squared residuals into a typical Euclidean sum
+    of squared residuals:
     
-    ||b-Ax||₂²_mass = (b-Ax)ᵀM(b-Ax)
-                    = (b-Ax)ᵀLLᵀ(b-Ax)
-                    = (Lᵀ(b-Ax))ᵀ(Lᵀ(b-Ax))
-                    = ((Lᵀb)-(LᵀA)x)ᵀ((Lᵀb)-(LᵀA)x)
-                    = ||(Lᵀb)-(LᵀA)x||₂²_Euclidean
+    (b-Ax)ᵀM(b-Ax) = (b-Ax)ᵀFFᵀ(b-Ax)
+                   = (Fᵀ(b-Ax))ᵀ(Fᵀ(b-Ax))
+                   = ((Fᵀb)-(FᵀA)x)ᵀ((Fᵀb)-(FᵀA)x)
     
     The above tells us that we can still use a standard least squares solver if we simply scale the
-    data by Lᵀ. This is equivalent to using ``np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)`` but
-    is more efficient and numerically stable. Note that for lumped (diagonal) mass, L = Lᵀ = √M
+    data by Fᵀ. This is equivalent to using ``np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)`` but
+    is more efficient and numerically stable. Note that for lumped (diagonal) mass, F = Fᵀ = √M
     (element-wise).
     """
     n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
@@ -705,10 +717,9 @@ def lstsqw(
         raise ValueError(f"data_b must be 1D or 2D; got {data_b.ndim}D.")
 
     # apply mass matrix to both a and b efficiently
-    ab = np.column_stack([data_a, data_b])
-    LT_ab = _mult_by_cholesky(ab, mass, transpose=True)
-    LT_a, LT_b = np.hsplit(LT_ab, [data_a.shape[1]])
-    LT_b = np.reshape(LT_b, data_b.shape) # ensure shape is correct for 1D case
+    chol = _CholeskyFactor(mass)
+    LT_a = chol.multiply(data_a, transpose=True)
+    LT_b = chol.multiply(data_b, transpose=True)
 
     # Get results from standard least squares solver
     return np.linalg.lstsq(LT_a, LT_b, rcond=rcond)
@@ -720,7 +731,7 @@ def parcellate(
     method: Literal['mean', 'sum'] = 'mean'
 ) -> NDArray[np.floating]:
     """
-    Area-weighted parcellation of each brain map.
+    Mass-weighted parcellation of each brain map.
 
     Parameters
     ----------
@@ -728,16 +739,14 @@ def parcellate(
         The spatial maps, of shape ``(n_verts, n_maps)``.
     parcellation : array-like
         The parcellation map, of shape ``(n_verts,)``, where each value is an integer representing
-        the parcel ID for the corresponding vertex. Values of -1 are treated as medial wall and 
-        ignored in the parcellation.
+        the parcel ID for the corresponding vertex. Negative values are treated as outside the mask
+        (e.g., medial wall) and are ignored in the parcellation.
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
     method : {'mean', 'sum'}, optional
-        The method for aggregating vertex values within each parcel. If 'mean', the function
-        computes the area-weighted mean of each parcel. If 'sum', the function computes the
-        area-weighted sum of each parcel. Default is 'mean'.
-    checks : bool, optional
-        If True, the function will perform input validation and formatting. Default is True.
+        The method for aggregating vertex values within each parcel. If ``'mean'``, the function
+        computes the mass-weighted mean of each parcel. If ``'sum'``, the function computes the
+        mass-weighted sum of each parcel. Default is ``'mean'``.
 
     Returns
     -------
@@ -754,20 +763,26 @@ def parcellate(
     """
     # Format / validate arguments
     n_verts = _check_n_verts(data=data, parcellation=parcellation)
+    parc = _process_parcellation_matrix(parcellation)
     mass = _process_mass_matrix(mass, n_verts)
-    if method not in ('mean', 'sum'):
+    
+    PTM = _dot_nd(parc, mass)
+    PTMD = _multiply_nd(PTM, data)
+
+    if method == 'sum': # x = PᵀMu
+        return PTMD
+    elif method == 'mean': # x = (PᵀMP)⁻¹PᵀMu: least-squares minimiser for Px ≈ u
+        PTMP = _multiply_nd(PTM, parc)
+
+        # optimise for symmetry
+        return splu(
+            PTMP.tocsc(),
+            permc_spec='MMD_AT_PLUS_A',
+            diag_pivot_thresh=0,
+            options={'SymmetricMode': True}
+            ).solve(PTMD)
+    else: 
         raise ValueError(f"method must be 'mean' or 'sum'; got {method}.")
-
-    # Construct p = sparse parcellation matrix as (n_verts, n_parcels)
-    parc_mat = _process_parcellation_matrix(parcellation)
-
-    # output = p.T @ mass @ data                    if method == 'sum'; or 
-    # output = p.T @ mass @ data / (p.T @ mass @ 1) if method == 'mean'
-    parc_mass = _dot_nd(parc_mat, mass)
-    if method == 'mean':
-        parc_mass /= parc_mass.sum(axis=1) 
-
-    return _multiply_nd(parc_mass, data)
 
 def sigmoid_rescale(
     data: NDArray[np.floating],
@@ -814,78 +829,73 @@ def sigmoid_rescale(
     """
     return lower + (upper - lower) / (1 + np.exp(-steepness * (data - center)))
 
-def _mult_by_cholesky(
-    data: NDArray[np.floating],
-    matrix: csc_matrix,
-    transpose: bool = False,
-) -> NDArray[np.floating]:
+# TODO add diagonal shortcuts - have to check sign too
+class _CholeskyFactor:
     """
-    Multiplies ``data`` by a Cholesky-derived square-root factor of the symmetric positive-definite
-    ``matrix`` (A), or by its transpose. For a non-diagonal matrix, a fill-reducing permutation P is
-    applied first. The permuted matrix is factorized as
+    Computes a Cholesky-derived square-root factor of a sparse symmetric positive definite
+    ``matrix`` (A). For a non-diagonal matrix, a fill-reducing permutation P is applied first. The
+    permuted matrix is factorized as
 
-        P A Pᵀ = L Lᵀ,
+        PAPᵀ = LLᵀ,
 
-    where L is triangular. The factor applied in the original ordering is
+    where L is lower triangular. The factor applied in the original ordering is given by
 
-        F = Pᵀ L P,
+        F = PᵀLP,
 
-    so that A = F Fᵀ. Consequently, ``transpose=False`` applies F and ``transpose=True`` applies Fᵀ.
-    F is generally not triangular because of the permutation. For a diagonal matrix, F = Fᵀ =
-    sqrt(A), applied element-wise.
+    such that A = FFᵀ. Due to permutation, F is generally not triangular. If A is diagonal, L = Lᵀ =
+    F = Fᵀ = √A (element-wise; P = I).
 
     Parameters
     ----------
-    data : array-like
-        The spatial maps, of shape ``(n_verts, n_maps)``.
-    matrix : csc_matrix
-        The symmetric positive-definite matrix, of shape ``(n_verts, n_verts)``.
-    transpose : bool, optional
-        If ``True``, applies the transposed factor Fᵀ. Default is ``False``.
-
-    Returns
-    -------
-    np.ndarray
-        The transformed spatial maps, of shape ``(n_verts, n_maps)``.
+    matrix : spmatrix
+        The symmetric positive definite matrix, of shape ``(n_verts, n_verts)``.
     """
-    _check_n_verts(data=data, matrix=matrix)
+    def __init__(self, matrix: csc_matrix):
+        # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ) and force
+        # diagonal pivots such that PAPᵀ = L_lu U_lu = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ
+        lu = splu(
+            matrix,
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=0,
+            options={"SymmetricMode": True},
+        )
+        if not np.array_equal(lu.perm_r, lu.perm_c):
+            raise ValueError(
+                "LU decomposition of symmetric matrix did not yield symmetric permutation."
+            )
 
-    # Diagonal matrix: F = Fᵀ = √A
-    diag = matrix.diagonal()
-    if matrix.nnz == np.count_nonzero(diag):
-        if np.any(diag < 0):
-            raise np.linalg.LinAlgError("Diagonal matrix has negative entries.")
-        return _multiply_nd(csc_matrix(diags(np.sqrt(diag))), data)
+        inv_sqrt_d = 1.0 / np.sqrt(lu.U.diagonal())
+        inv_perm_c = np.empty_like(lu.perm_c)
+        inv_perm_c[lu.perm_c] = np.arange(lu.perm_c.size)
 
-    # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ), and force
-    # diagonal pivots: PAPᵀ = L_lu U = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ.
-    lu = splu(
-        matrix,
-        permc_spec="MMD_AT_PLUS_A",
-        diag_pivot_thresh=0,
-        options={"SymmetricMode": True},
-    )
-    if not np.array_equal(lu.perm_r, lu.perm_c):
-        raise np.linalg.LinAlgError("Matrix factorization did not preserve symmetry.")
+        # L = Uᵀ D⁻¹ᐟ² in permuted order, then remap indices to form F = PᵀLP
+        L_coo = (lu.U.T @ diags(inv_sqrt_d)).tocoo()
+        self.F = csc_matrix(
+            (L_coo.data, (inv_perm_c[L_coo.row], inv_perm_c[L_coo.col])),
+            shape=L_coo.shape,
+        )
 
-    # Extract Lᵀ = D⁻¹/² U in CSC format
-    L_T = lu.U
-    u_diag = L_T.diagonal()
-    if np.any(u_diag <= 0):
-        raise np.linalg.LinAlgError("Matrix is not positive definite.")
-    L_T.data /= np.sqrt(u_diag)[L_T.indices]
+    def multiply(
+        self,
+        data: T_Data,
+        transpose: bool = False,
+    ) -> T_Data:
+        """
+        Multiplies the input data by the Cholesky-derived factor F or its transpose Fᵀ.
 
-    # Permute and scale data
-    perm = lu.perm_c
-    data_perm = np.empty_like(data)
-    data_perm[perm] = data
+        Parameters
+        ----------
+        data : array-like
+            The spatial maps, of shape ``(n_verts, ...)``.
+        transpose : bool, optional
+            If ``True``, multiplies by Fᵀ instead of F. Default is ``False``.
 
-    if transpose:
-        # Lᵀ = U/√D
-        data_perm_scaled = _multiply_nd(L_T, data_perm)
-    else:
-        # L = Uᵀ/√D
-        data_perm_scaled = _multiply_nd(L_T.T, data_perm)
-
-    # Reapply permutation to return to original order
-    return data_perm_scaled[perm]
+        Returns
+        -------
+        np.ndarray or scipy.sparse.csc_matrix
+            The result of the multiplication, of shape ``(n_verts, ...)``.
+        """
+        if transpose: 
+            return _dot_nd(self.F, data)
+        else: 
+            return _multiply_nd(self.F, data)

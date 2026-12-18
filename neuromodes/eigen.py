@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Literal, cast, overload
+from importlib.metadata import version
 from warnings import warn
 
 import h5py
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from nibabel.gifti.gifti import GiftiImage
     from numpy.random import Generator
     from numpy.typing import NDArray
+    from scipy.sparse import spmatrix
 
     from neuromodes.validation import ModeCountInput, ModeIdInput
 
