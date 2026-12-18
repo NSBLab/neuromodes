@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Literal, cast, overload
+from importlib.metadata import version
 from warnings import warn
 
 import h5py
@@ -25,10 +26,12 @@ from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Any
 
     from nibabel.gifti.gifti import GiftiImage
     from numpy.random import Generator
     from numpy.typing import NDArray
+    from scipy.sparse import spmatrix
 
     from neuromodes.validation import ModeCountInput, ModeIdInput
 
@@ -546,18 +549,17 @@ class EigenSolver(Solver):
             use_cholmod = bool(f.attrs['use_cholmod'])
             n_verts = cast(int, f.attrs['n_verts'])
 
+            solve_config: dict[str, Any] | None = None
             if "solve_config" in f:
                 config_attrs = f["solve_config"].attrs
                 solve_config = {"_is_seed_generator": False}
                 solve_config["set_emode1"] = bool(config_attrs["set_emode1"])
                 solve_config["align_emodes"] = bool(config_attrs["align_emodes"])
-                solve_config["sigma"] = float(config_attrs["sigma"])
+                solve_config["sigma"] = cast(float, config_attrs["sigma"])
                 if "seed" in config_attrs:
-                    solve_config["seed"] = int(config_attrs["seed"])
-                if "v0" in f["solve_config"]:
+                    solve_config["seed"] = cast(int, config_attrs["seed"])
+                if "solve_config/v0" in f:
                     solve_config["v0"] = _read_nparray_from_h5(f, "solve_config/v0")
-            else:
-                solve_config = None
 
             if "n_modes" in f.attrs and "emodes" in f and (n_modes is None or n_modes != 0):
                 emodes = _read_nparray_from_h5(f, "emodes", (slice(None), slice(None, n_modes)))
@@ -700,8 +702,9 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating]:
         """
-        This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes`` and
-        ``evals`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes``,
+        ``evals``, ``mass``, and ``checks`` are passed automatically by the ``EigenSolver``
+        instance.
         """
         from neuromodes.network import compute_gem as _compute_gem
 
@@ -715,6 +718,8 @@ class EigenSolver(Solver):
     
     def sim_nft_waves(
         self,
+        ext_input: NDArray[np.floating],
+        dt: float,
         **kwargs
     ) -> NDArray[np.floating]:
         """
@@ -725,6 +730,8 @@ class EigenSolver(Solver):
         from neuromodes.waves import sim_nft_waves as _sim_nft_waves
 
         return _sim_nft_waves(
+            ext_input=ext_input,
+            dt=dt,
             emodes=self.emodes,
             evals=self.evals,
             mass=self.mass,

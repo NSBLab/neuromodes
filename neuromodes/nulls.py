@@ -6,7 +6,7 @@ autocorrelation structure through random rotation of geometric eigenmodes.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, assert_never
 from warnings import warn
 
 import numpy as np
@@ -15,7 +15,7 @@ from scipy.stats import special_ortho_group
 from neuromodes.basis import decompose, reconstruct
 from neuromodes.eigen import get_eigengroup_inds
 from neuromodes.stats import _multiply_nd
-from neuromodes.validation import _check_n_modes, _check_n_verts, _process_mass_matrix
+from neuromodes.validation import _check_n_modes, _check_n_verts, _check_string_input, _process_mass_matrix
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -23,16 +23,20 @@ if TYPE_CHECKING:
 
     from neuromodes.basis import _DecompositionKind
 
+_ResampleMethod = Literal['exact', 'range']
+_ResidualMethod = Literal['add', 'permute']
+_RotationMethod = Literal['qr', 'scipy']
+
 def eigenstrap(
     data: NDArray[np.floating],
     emodes: NDArray[np.floating],
     evals: NDArray[np.floating], 
     n_nulls: int = 1000,
-    resample: Literal['exact', 'affine', 'range'] | None = None,
-    residual: Literal['add', 'permute'] | None = None,
+    resample: _ResampleMethod | None = None,
+    residual: _ResidualMethod | None = 'add',
     randomize: bool = False,
     n_groups: int | None = None,
-    rotation_method: str = 'qr',
+    rotation_method: _RotationMethod = 'qr',
     decomp_method: _DecompositionKind = 'project',
     mass: csc_matrix | None = None,
     seed: int | NDArray | None = None
@@ -62,13 +66,12 @@ def eigenstrap(
         Number of null maps to generate per input map. Default is 1000.
     resample : bool, optional
         How to resample values from original data. Options are ``'exact'`` to match the sorted
-        distribution of the original data, ``'affine'`` to match the original mean and standard
-        deviation, ``'range'`` to match the minimum and maximum, or ``None`` for no resampling,
-        which by construction matches the original mean. Default is ``None``.
+        distribution of the original data, ``'range'`` to match the minimum and maximum, or ``None``
+        for no resampling, which by construction matches the original mean. Default is ``None``.
     residual : str, optional
         How to handle reconstruction residuals after generating null maps. Either ``None`` to
         exclude residuals, ``'add'`` to add original residuals, or ``'permute'`` to add shuffled
-        residuals. Default is ``None``. See Notes for details on which option to choose.
+        residuals. Default is ``'add'``. See Notes for details on which option to choose.
     randomize : bool, optional
         Whether to shuffle decomposition coefficients within eigengroups. This increases
         randomization but reduces spatial autocorrelation similarity to empirical data. Default is
@@ -103,7 +106,7 @@ def eigenstrap(
     ValueError
         If ``residual`` is not one of ``None``, ``'add'``, or ``'permute'``.
     ValueError
-        If ``resample`` is not one of ``None``, ``'exact'``, ``'affine'``, or ``'range'``.
+        If ``resample`` is not one of ``None``, ``'exact'``, or ``'range'``.
     ValueError
         If ``rotation_method`` is not one of ``'qr'`` or ``'scipy'``.
     ValueError
@@ -150,10 +153,10 @@ def eigenstrap(
        implementation of eigenstrapping in ref [1]_, which is available `here
        <https://github.com/SNG-Newy/eigenstrapping/tree/c2d8e5a5e7af47649f6358334644a6b49d22cf8e>`__.
        In this function, we have made a few changes to the implementation. These changes simplify
-       installation, increase speed, process multiple maps concurrently, implement mass-weighted
-       statistics, and facilitate reproducibility. Nonetheless, under a specific configuration, the
-       function can exactly match the default usage of the implementation (i.e. generating the same
-       nulls when the corresponding seed is set). See `this notebook
+       installation, increase speed, process multiple maps concurrently, adjust for mesh
+       irregularity, and facilitate reproducibility. Nonetheless, under a specific configuration,
+       the function can exactly match the default usage of the implementation (i.e. generating the
+       same nulls when the corresponding seed is set). See `this notebook
        <https://neuromodes.readthedocs.io/en/latest/validation/nulls_eigenstrap_orig.html>`__
        for an example.
 
@@ -193,10 +196,10 @@ def eigenstrap(
           have made to increase speed, account for mesh irregularity, and facilitate
           reproducibility. In particular, when ``randomize=False`` and ``residual=None``, the output
           of ``eigenstrap(rotation_method='scipy')`` will match the original output (see below for
-          more parameters which also need to be specified). However, if ``randomize=True``,
-          ``resample='affine'`` or ``residual='permute'``, it is not possible to match results
-          between the two implementations. This is because of changes we have made to increase
-          speed and account for mesh irregularity.
+          more parameters which also need to be specified). However, if ``randomize=True`` or
+          ``residual='permute'``, it is not possible to match results between the two
+          implementations. This is because of changes we have made to increase speed and account for
+          mesh irregularity.
 
        f. Changes to RNG. Here, we have changed to ``numpy``'s newer ``Generator`` for random number
           generation, which means that the global seed does not affect the output of the function
@@ -214,39 +217,44 @@ def eigenstrap(
           expected to input ``emodes`` and ``evals`` with the constant mode/eigenvalue removed
           (something of the form ``emodes[:, 1:]`` and ``evals[1:]``), here users are expected to
           input ``emodes`` and ``evals`` with the constant mode/eigenvalue included. This has
-          the advantage of preserving the original (mass-weighted) mean of the data without need for
-          resampling.
+          the advantage of preserving the original mean of the data without need for resampling.
 
        h. Concurrent processing of multiple maps. This function can process multiple maps at the
           same time. This was possible in the original implementation, but required users to save
           rotation matrices and reapply them to all maps.
 
-       i. Resample AND add residuals: If both resampling and adding residuals is requested, the
-          original implementation adds residuals after resampling. Here, the order of these steps is
-          swapped (i.e., add residuals and then resample). This ensures that the resampling remains
-          intact (e.g., that the surrogates and original actually have the same values). If
-          (instead) the resampling is done before the residuals are added, then neither step will
-          remain intact. This difference is only relevant if both ``resample`` and ``residual`` are
-          used.
+       i. Adding residuals: The original implementation does not add residuals of reconstruction to
+          the nulls by default. However, this modal truncation of nulls increases their spatial
+          autocorrelation, meaning that statistical inference may become overly conservative. In
+          contrast, our default is ``residual='add'``, which better preserves the spatial
+          autocorrelation of the nulls. The original default is equivalent to ``residual=None``.
 
-       j. Mass-weighted decomposition and statistics. To account for mesh irregularity, the mass
-          matrix is used when decomposing input maps into modal coefficients. In contrast, the
-          original implementation performs ordinary least-squares regression. Additionally,
-          mass-weighted means and standard deviations are used for ``resample='affine'``.
+       j. Resampling: The original implementation adjusts the range of the nulls to match the range
+          of the input map(s) by default. In contrast, our default is ``resample=None``, which
+          naturally preserves the mass-weighted mean of the input map(s).
 
-       k. Syntax for exact replication. To exactly match the default version of the original
-          implementation of eigenstrapping in ref [1]_, users specify the following input parameters
-          to this function:
+       k. Adding residuals AND resampling: The original implementation supports resampling before
+          adding residuals. Here, we add residuals first. This ensures that the resampling correctly
+          matches the final surrogates to the input map(s).
+
+       l. Mass-weighted decomposition. To account for mesh irregularity, the mass matrix is used
+          when decomposing input maps into modal coefficients. In contrast, the original
+          implementation performs ordinary least-squares regression.
+
+       m. Syntax for exact replication. To exactly match the default version of the original
+          implementation of eigenstrapping in ref [1]_, users must:
 
           - Ensure ``data`` has a mean of zero.
-          - Set ``mass`` to the identity matrix.
-          - Set ``seed=seed``
-          - Set ``resample="range"``
-          - Set ``decomp_method="regress"``
-          - Set ``rotation_method="scipy"``
+          - Set ``seed=seed``.
+          - Set ``resample="range"``.
+          - Set ``decomp_method="regress"``.
+          - Set ``rotation_method="scipy"``.
+          - Set ``residual=None``.
+          - Set ``checks='maps'``.
 
-          Note that the original implementation (``eigenstrapping.SurfaceEigenstrapping``) must also
-          be run with a particular configuration to ensure reproducibility/compatibility:
+          All other parameters should be left as their defaults. Note that the original
+          implementation (``eigenstrapping.SurfaceEigenstrapping``) must also be run with a
+          particular configuration to ensure reproducibility/compatibility:
 
           - Set the global seed before running ``SurfaceEigenstrapping(...)`` (e.g.,
             ``np.random.seed(seed)``).
@@ -279,12 +287,9 @@ def eigenstrap(
     groups = get_eigengroup_inds(n_modes)
     
     # residual and resample
-    if residual not in (None, 'add', 'permute'):
-        raise ValueError(f"Invalid residual method '{residual}'; must be 'add', 'permute', or "
-                         "None.")
-    if resample not in (None, 'exact', 'range'):
-        raise ValueError(f"Invalid resampling method '{resample}'; must be 'exact', 'range', or "
-                         "None.")
+    _check_string_input(residual, _ResidualMethod, 'residual', allow_none=True)
+    _check_string_input(resample, _ResampleMethod, 'resample', allow_none=True)
+    _check_string_input(rotation_method, _RotationMethod, 'rotation_method', allow_none=False)
     
     # seed : Need to ultimately generate n_nulls * 3 Generators to use for each step of the process
     # (randomize, residual, rotate). (i) If `seed` is an array of shape (n_nulls,), we use each seed
@@ -323,8 +328,7 @@ def eigenstrap(
             if seed is not None: # allow legacy seeding to set the seed inside or outside the function call
                 np.random.seed(seed) 
     else: 
-        raise ValueError(f"Invalid rotation method '{rotation_method}'; must be 'qr' or 'scipy'.")
-
+        assert_never()
 
     # Main calculations
     sqrt_evals = np.sqrt(evals[:n_modes])
@@ -367,6 +371,8 @@ def eigenstrap(
         elif residual == 'permute':
             for i, s in enumerate(seeds_residual):
                 nulls[..., i] += np.random.default_rng(s).permutation(residual_data, axis=0)
+        else: 
+            assert_never()
 
     # Resample values to match the original distribution or its range
     if resample == 'exact':
@@ -382,6 +388,8 @@ def eigenstrap(
         data_max = data.max(axis=0, keepdims=True)[..., np.newaxis]
         nulls = ((nulls - nulls_min) / (nulls_max - nulls_min)
                  * (data_max - data_min) + data_min)
+    elif resample is not None:
+        assert_never()
 
     return nulls
 

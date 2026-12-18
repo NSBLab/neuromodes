@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 from warnings import warn
 
 import numpy as np
@@ -16,8 +16,26 @@ if TYPE_CHECKING:
     ModeCountInput: TypeAlias = Sequence[int] | int
     ModeIdInput: TypeAlias = Sequence[Sequence[int]] | Sequence[int]
 
+def _check_string_input(
+    value: str | None,
+    permitted: Any,
+    field_name: str | None = None,
+    allow_none: bool = False,
+) -> None: # TODO P5 consider returning the string? as in other check functions? but needs
+    # careful hinting/handlign for None cases
+    if value is None and allow_none:
+        return
+    options = list(get_args(permitted))
+    if value not in options:
+        expected = [*options, None] if allow_none else options
+        fstr = f" `{field_name}`" if field_name is not None else ""
+        raise ValueError(
+            f"Invalid value for input{fstr}: "
+            f"received {value!r}, expected one of {expected}."
+        )
+    
 def _check_n_verts(
-    n_verts: int | np.integer | None = None,
+    n_verts: int | None = None,
     **kwargs
 ) -> int:
     """Validate that all supplied matrices share the same spatial dimension (axis 0).
@@ -243,7 +261,8 @@ def _check_emodes_evals(
     # 5. Check eigenvalues are non-decreasing
     if np.any(np.diff(evals) < 0):
         raise ValueError("Eigenvalues must be sorted in non-decreasing order.")
-    
+
+# TODO P4 add support for dtypes
 def _process_parcellation_matrix(
     parcellation: csc_matrix | NDArray[np.integer], 
     mask: NDArray[np.bool] | None = None

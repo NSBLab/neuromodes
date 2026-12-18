@@ -44,9 +44,20 @@ def compute_gem(
         The eigenvalues array of shape ``(n_modes,)``.
     r : float, optional
         Spatial scale parameter for the Green's function, in millimeters. Default is ``9.53``.
-    k : int, optional # TODO P1 fix this to be mode_counts
-        Number of eigenmodes to use. Default is ``None``. To use the optimal results as derived in 
-        [1]_, set ``mode_counts=108``.
+    k : int, optional
+        Number of eigenmodes to use. Default is ``108``.
+    mass : spmatrix | NDArray[np.floating] | None, optional
+        The mass matrix of shape ``(n_verts, n_verts)``. If ``weighted_pinv`` is ``False``, this
+        parameter is ignored. If ``None``, the identity matrix is used, corresponding to an
+        assumption that the eigenmodes are orthonormal in Euclidean space (equivalent to a uniform
+        mesh). Default is ``None``.
+    weighted_pinv : bool, optional
+        Whether to incorporate mass-weighting when computing the pseudoinverse of eigenmodes (see
+        Notes). This accounts for mesh irregularities but differs from the original implementation
+        [1]_. Default is ``True``.
+    checks : bool, optional
+        Whether to validate types and shapes of ``emodes``, ``evals``, and ``mass`` before
+        computation. Default is ``True``.
 
     Returns
     -------
@@ -73,6 +84,23 @@ def compute_gem(
     3. While the model can be computed using non-cortical modes, users should consider whether this is
        theoretically sensible and physiologically plausible.
 
+    In Euclidean space, the pseudoinverse of a matrix A (with full column rank) is given by A⁺ =
+    (AᵀA)⁻¹Aᵀ. For a linear system Ax = b, x = A⁺b minimizes the Euclidean L2 norm of the residuals,
+    (b - Ax)ᵀ(b - Ax). However, since this vector is defined on a discrete manifold (e.g., a
+    cortical map), the L2 norm becomes the mass-weighted inner product (b - Ax)ᵀM(b - Ax), where M
+    is the mass matrix. The pseudoinverse must therefore adjust accordingly to minimize this
+    mass-weighted L2 norm. Its formula can be derived from the property of the residuals vector
+    being mass-orthogonal to all columns of A:
+
+    AᵀM(b - Ax) = 0
+         AᵀMb = AᵀMAx
+            x = (AᵀMA)⁻¹AᵀMb
+              = A⁺b
+           A⁺ = (AᵀMA)⁻¹AᵀM
+    
+    For an orthonormal basis Ψ (e.g., eigenmodes), this simplifies to Ψ⁺ = ΨᵀM, which is used when
+    ``weighted_pinv`` is ``True``.
+
     References
     ----------
     ..  [1] Normand, F., et al. (2025). Geometric constraints on the architecture of mammalian
@@ -85,7 +113,7 @@ def compute_gem(
     n_modes = _check_n_modes(emodes=emodes, evals=evals)
     mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
 
-    output_dtype = np.result_type(emodes, evals)
+    output_dtype = np.result_type(emodes, evals, mass)
 
     if weighted_pinv: 
         mass = _process_mass_matrix(mass, n_verts, dtype=output_dtype)

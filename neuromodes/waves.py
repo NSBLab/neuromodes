@@ -6,7 +6,7 @@ surfaces.
 from __future__ import annotations
 
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, assert_never, cast, overload
 from warnings import warn
 
 import numpy as np
@@ -16,34 +16,30 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import PchipInterpolator
 from scipy.sparse.linalg import eigsh, splu
 
-from neuromodes.basis import decompose
-from neuromodes.stats import _mult_by_cholesky, _multiply_nd
-from neuromodes.validation import _check_n_verts, _process_mass_matrix
+from neuromodes.basis import decompose, reconstruct
+from neuromodes.stats import _CholeskyFactor
+from neuromodes.validation import _check_n_verts, _check_string_input, _process_mass_matrix
 
 if TYPE_CHECKING:
-    from typing import Literal
-
     from scipy.sparse import csc_matrix
 
-    _PDEKind = Literal["fourier", "ode", "fem"]
+_SimMethod = Literal["fourier", "ode", "fem"]
+_BalloonMethod = Literal["fourier", "ode"]
 
 # TODO P3: add mode_counts
 def sim_nft_waves(
-    emodes: NDArray[np.floating] | None,
-    evals: NDArray[np.floating] | None,
-    nt: int | None = None,
-    ext_input: NDArray[np.floating] | None = None,
-    dt: float = 1e-4,
+    ext_input: NDArray[np.floating],
+    dt: float,
     r: float = 17.4,
-    gamma: float = 116.0,
-    method: _PDEKind = "fourier",
-    mass: csc_matrix | None = None,
+    emodes: NDArray[np.floating] | None = None,
+    evals: NDArray[np.floating] | None = None,
+    mass: csc_matrix | None = None, # must explicitly be provided for FEM
     stiffness: csc_matrix | None = None, # only used for FEM
+    gamma: float = 116.0,
+    method: _SimMethod = "fourier",
     speed_limits: tuple[float, float] | None = (0, 150),
     hetero: NDArray[np.floating] | None = None,
-    fft_pad_tol: np.floating | Literal['nt'] = 1e-4,
-    seed: int | None = None,
-    cache_input: bool = False,
+    fft_pad_tol: float | Literal['nt'] = 1e-4,
     n_jobs: int = 1,
     verbose: int = 0
 ) -> NDArray[np.floating]:
@@ -179,20 +175,36 @@ def sim_nft_waves(
     ..  [3] Robinson, P. A., et al. (1997). Propagation and stability of waves of electrical
         activity in the cerebral cortex. Physical Review E. https://doi.org/10.1103/physreve.56.826
     """
-
-    n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, hetero=hetero, ext_input=ext_input)
-    if n_verts is None: 
-        raise ValueError("Mass and stiffness matrices must be provided for fem method, "
-                         "or emodes and evals must be provided for fourier/ode methods.")
-
-    if r <= 0:
-        raise ValueError("Parameter r must be positive.")
+    ## Input validation
+    if r < 0:
+        raise ValueError("Parameter r must be non-negative.")
     if gamma <= 0:
         raise ValueError("Parameter gamma must be positive.")
     if dt <= 0:
         raise ValueError("dt must be positive.")
-    if nt is not None and (not isinstance(nt, int) or nt <= 0):
-        raise ValueError("nt must be None or a positive integer.")
+    if fft_pad_tol != 'nt' and (not isinstance(fft_pad_tol, (float))
+                                or fft_pad_tol <= 0 or fft_pad_tol > 1):
+        raise ValueError("fft_pad_tol must be a float in the interval (0,1], or 'nt'.")
+    if n_jobs != 1:
+        if method == 'ode':
+            warn("n_jobs is ignored when method is 'ode'.")
+        elif method == 'fem' and find_spec("joblib") is None:
+            raise ImportError("When method is 'fem', joblib must be installed to use n_jobs != "
+                              "1 for parallel execution. Neuromodes can be installed with the "
+                              "'cache' extra to include joblib as a dependency (e.g., pip install "
+                              "neuromodes[cache]).")
+
+    # Check that appropriate inputs are provided for the chosen PDE method
+    _check_string_input(method, _SimMethod, 'method')
+    if method == 'fem': 
+        if mass is None or stiffness is None:
+            raise ValueError(f"Mass and stiffness matrices must be provided for {method} method.")
+    else: 
+        if emodes is None or evals is None:
+            raise ValueError(f"emodes and evals must be provided for {method} method.")
+    n_verts = _check_n_verts(emodes=emodes, mass=mass, stiffness=stiffness, hetero=hetero, ext_input=ext_input)
+    mass = _process_mass_matrix(mass, n_verts)
+
     if speed_limits is not None:
         if (not isinstance(speed_limits, tuple) or not len(speed_limits) == 2
             or speed_limits[0] < 0 or speed_limits[0] >= speed_limits[1]):
@@ -206,85 +218,58 @@ def sim_nft_waves(
                  f"outside the range of {speed_limits[0]}-{speed_limits[1]} m/s (calculated "
                  f"{calc_str} m/s). Consider changing these parameters to ensure physiologically "
                  "plausible wave speeds, or adjust speed_limits.")
-    if fft_pad_tol != 'nt' and (not isinstance(fft_pad_tol, (float))
-                                or fft_pad_tol <= 0 or fft_pad_tol > 1):
-        raise ValueError("fft_pad_tol must be in the interval (0,1], or 'nt'.")
-    if n_jobs != 1:
-        if method == 'ode':
-            warn("n_jobs is ignored when method is 'ode'.")
-        elif method == 'fem' and find_spec("joblib") is None:
-            raise ImportError("When method is 'fem', joblib must be installed to use n_jobs != "
-                              "1 for parallel execution. Neuromodes can be installed with the "
-                              "'cache' extra to include joblib as a dependency (e.g., pip install "
-                              "neuromodes[cache]). ")
 
     # Check that dt is small enough to capture highest frequency, per Nyquist-Shannon theorem
     # Highest frequency comes from the mode with the highest eigenvalue
     # This needs to be computed for the FEM method
     if method == 'fem':
+        assert mass is not None and stiffness is not None # pyright
         max_eval = eigsh(stiffness, M=mass, k=1, which='LM', return_eigenvectors=False)[0]
     else:
+        assert evals is not None # pyright
         max_eval = evals[-1]
-    max_freq = calc_nft_mode_freqs(max_eval, r, gamma)
 
     # Check if highest-frequency mode is above Nyquist limit
-    if max_freq >= 1 / (2 * dt):
-        dt_nyquist = 1 / (2 * max_freq)
+    max_freq = calc_nft_mode_freqs(max_eval, r, gamma)
+    dt_nyquist = 1 / (2 * max_freq)
+    if dt >= dt_nyquist:
         warn(f"dt={dt} is too large to capture frequencies produced by the highest-frequency mode "
              f"({max_freq:.4f} Hz), per the Nyquist-Shannon sampling theorem. To reduce aliasing, "
              f"consider reducing dt to below {dt_nyquist:.4f}, or decrease the number of modes.")
 
-    # Process or generate external input
-    if ext_input is not None:
-        ext_input = np.asarray_chkfinite(ext_input)
-        if nt is not None:
-            warn("nt is ignored when ext_input is provided.")
-        if seed is not None:
-            warn("seed is ignored when ext_input is provided.")
-        if cache_input:
-            warn("cache_input is ignored when ext_input is provided.")
-        nt = ext_input.shape[1]
-        if method == 'fem':
-            input_w = mass @ ext_input
-        else:
-            input_coeffs = decompose(ext_input, emodes, mass=mass)
-    elif nt is not None:
-        if cache_input and seed is not None:
-            from neuromodes.io import _cache_output
-            gen_noise = _cache_output(_gen_noise)
-        else:
-            if cache_input and seed is None:
-                warn("cache_input is ignored when seed is None.")
-            gen_noise = _gen_noise
-        if method == 'fem':
-            # White noise in vertex space, pre-weighted by mass for wave PDE
-            input_w = np.asarray(gen_noise(n_verts, nt, seed=seed, mass=mass))
-        else:
-            # Generate white noise in modal space for computational efficiency
-            input_coeffs = np.asarray(gen_noise(emodes.shape[1], nt, seed=seed))
-    else: # not the nicest, but it makes pyright the happiest
-        raise ValueError("Either nt or ext_input must be provided.")
-    
+    ## Main
     if method == 'fem':
-        if mass is None or stiffness is None: # TODO P5 use _create_mass_matrix to make it optional
-            raise ValueError(f"Mass and stiffness matrices must be provided for {method} method.")
+        assert mass is not None and stiffness is not None # pyright
+        input_w = mass @ ext_input
         return _model_wave_fem(input_w, mass, stiffness, dt, r, gamma, fft_pad_tol, n_jobs, verbose)
     
-    elif method in ['fourier', 'ode']:
-        if emodes is None or evals is None:
-            raise ValueError(f"emodes and evals must be provided for {method} method.")
+    else:
+        assert emodes is not None and evals is not None # pyright
+        input_coeffs = decompose(ext_input, emodes, mass=mass)
         if method == 'fourier':
             activity_coeffs = _model_wave_fourier(input_coeffs, dt, r, gamma, evals, fft_pad_tol, n_jobs)
-        else:  # method == 'ode'
+        elif method == 'ode':
             activity_coeffs = _model_wave_ode(input_coeffs, dt, r, gamma, evals)
-        return _multiply_nd(emodes, activity_coeffs)
-    
-    else: 
-        raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
+        else: 
+            assert_never()
+        return reconstruct(activity_coeffs, emodes)
 
-    # TODO: move decompose to `ext_input is not None` branch above, as white noise should be
-    # generated directly in modal space. In this case, `mass` would be optional.
-    
+
+@overload
+def calc_nft_wave_speed(
+    r: float,
+    gamma: float,
+    hetero: None = None
+) -> float:
+    ...
+
+@overload
+def calc_nft_wave_speed(
+    r: float,
+    gamma: float,
+    hetero: NDArray[np.floating]
+) -> NDArray[np.floating]:
+    ...   
 
 def calc_nft_wave_speed(
     r: float,
@@ -335,10 +320,8 @@ def calc_nft_wave_speed(
     speed = (r / 1000) * gamma # Convert r to meters
 
     if hetero is not None:
-        hetero = np.asarray(hetero)
         if np.any(hetero < 0):
             raise ValueError("Heterogeneity map must contain only non-negative values.")
-        
         speed *= np.sqrt(hetero)
 
     return speed
@@ -477,8 +460,8 @@ def balloon_model(
     k1: float = 3.72,
     k2: float = 0.527,
     k3: float = 0.48,
-    method: _PDEKind = "fourier",
-    fft_pad_tol: np.floating | Literal['nt'] = 1e-4,
+    method: _BalloonMethod = "fourier",
+    fft_pad_tol: float | Literal['nt'] = 1e-4,
     mass: csc_matrix | None = None,
     n_jobs: int = 1
 ) -> NDArray[np.floating]:
@@ -571,6 +554,7 @@ def balloon_model(
     """
     mass = _process_mass_matrix(mass, emodes.shape[0])
     _check_n_verts(emodes=emodes, activity=activity, mass=mass)
+    _check_string_input(method, _BalloonMethod, 'method')
 
     if np.isnan(activity).any():
         raise ValueError("activity contains NaN values, which are not allowed.")
@@ -586,8 +570,8 @@ def balloon_model(
 
     # check that dt is sufficiently small to capture frequency of blood flow response
     w_f = np.sqrt(gamma_h - kappa**2/4) / (2 * np.pi)  # Hz
-    if w_f >= 1 / (2 * dt):
-        dt_nyquist = 1 / (2 * w_f)
+    dt_nyquist = 1 / (2 * w_f)
+    if dt >= dt_nyquist:
         warn(f"dt={dt} is too large to capture the linearised blood flow response frequency "
              f"({w_f:.4f} Hz), per the Nyquist-Shannon sampling theorem. To reduce aliasing, "
              f"consider reducing dt to below {dt_nyquist:.4f}.")
@@ -600,19 +584,21 @@ def balloon_model(
         bold_coeffs = _model_balloon_fourier(
             activity_coeffs, dt, fft_pad_tol, n_jobs, kappa, tau, alpha, rho, V_0, w_f, k1, k2, k3
         )
-    else:
+    elif method == 'ode':
         bold_coeffs = _model_balloon_ode(
             activity_coeffs, dt, kappa, tau, alpha, rho, V_0, gamma_h, k1, k2, k3
         )
+    else: 
+        assert_never()
 
     # Transform timeseries from modal coefficients back to vertex space
-    return _multiply_nd(emodes, bold_coeffs)
+    return reconstruct(bold_coeffs, emodes)
 
 def _gen_noise(
     n_samples: int,
     nt: int,
     mass: csc_matrix | None = None,
-    seed: int | None = None
+    seed: int | np.random.Generator | None = None
 ) -> NDArray[np.floating]:
     """
     Generate reproducible white noise of shape ``(n_samples, nt)`` for a given ``seed``, derived
@@ -641,50 +627,45 @@ def _gen_noise(
 
     Notes
     -----
-    A vector of standard normal noise (f) has an expected Euclidean mean and variance of 0 and 1,
+    A vector of standard normal noise (u) has an expected Euclidean mean and variance of 0 and 1,
     respectively. However, in vertex space, a map's mean and variance are weighted by the mass
     matrix. As such, spatial noise must account for this mass-weighting. This is achieved by
-    leveraging the Cholesky decomposition of the symmetric positive definite mass matrix: M = LLᵀ,
-    where L is lower triangular. By defining the mass-normalized noise as w = L⁻ᵀf, the expected
-    mean and variance remain independent of the mass matrix:
+    leveraging a Cholesky-like decomposition of the symmetric positive definite mass matrix: M =
+    FFᵀ. By defining the mass-normalized noise as w = F⁻ᵀu, the expected mean and variance remain
+    independent of the mass matrix:
 
     E[μ(w)] = E[sum(Mw) / sum(M)]
-            = E[1ᵀ(LLᵀ)(L⁻ᵀf) / (1ᵀM1)]
-            = (1ᵀLE[f]) / (1ᵀM1)
-            = (1ᵀL0) / (1ᵀM1)
+            = E[1ᵀ(Fᵀ)(F⁻ᵀu) / (1ᵀM1)]
+            = (1ᵀFE[u]) / (1ᵀM1)
+            = (1ᵀF0) / (1ᵀM1)
             = 0
 
     E[σ²(w)] = E[(w-μ(w))ᵀM(w-μ(w))]
              = E[wᵀMw - wᵀMμ(w) - μ(w)ᵀMw + μ(w)ᵀMμ(w)]
              = E[wᵀMw] - E[wᵀMμ(w)] - E[μ(w)ᵀMw] + E[μ(w)ᵀMμ(w)]
-             = E[(L⁻ᵀf)ᵀ(LLᵀ)(L⁻ᵀf)] - E[wᵀ]ME[μ(w)] - E[μ(w)]ᵀME[w] + E[μ(w)ᵀ]ME[μ(w)]
-             = E[fᵀ(L⁻¹LLᵀL⁻ᵀ)f] - 0 - 0 + 0 
-             = E[fᵀf]
-             = E[∑ᵢⁿ(fᵢ²)]
-             = nE[fᵢ²]
+             = E[(F⁻ᵀu)ᵀ(FFᵀ)(F⁻ᵀu)] - E[wᵀ]ME[μ(w)] - E[μ(w)]ᵀME[w] + E[μ(w)ᵀ]ME[μ(w)]
+             = E[uᵀ(F⁻¹FFᵀF⁻ᵀ)u] - 0 - 0 + 0 
+             = E[uᵀu]
+             = E[∑ᵢⁿ(uᵢ²)]
+             = nE[uᵢ²]
              = n
     
     However, since the wave PDE of the NFT wave model's FEM solver needs mass-weighting, we can
     pre-factor this into our noise generation:
     
-    Mw = ML⁻ᵀf
-       = LLᵀL⁻ᵀf
-       = Lf
-
-    This lets us use a simple sparse multiplication instead of obtaining w = L⁻ᵀf via the slower and
-    less numerically stable ``scipy.sparse.linalg.spsolve_triangular(L.T, f)``. Note that for lumped
-    (diagonal) mass, L = Lᵀ = √M (element-wise).
+    Mw = MF⁻ᵀu
+       = FFᵀF⁻ᵀu
+       = Fu
+    This lets us use a simple sparse multiplication instead of obtaining w = F⁻ᵀu via the slower and
+    less numerically stable ``scipy.sparse.linalg.spsolve_triangular(F.T, u)``. Note that for lumped
+    (i.e., diagonal) mass, F = Fᵀ = √M (element-wise).
     """
     # Draw samples from N(0, 1) in column-major order to ensure reproducibility across nt, then
     # transpose to desired shape (n_samples, nt)
-    rng = np.random.default_rng(seed)
-    noise = rng.standard_normal((nt, n_samples)).T
-
-    if mass is None:  # e.g., modes along rows
-        return noise
-    else:
-        # vertex space, pre-weighted by Cholesky factor
-        return _mult_by_cholesky(noise, mass, transpose=False)
+    mass = _process_mass_matrix(mass, n_samples)
+    F = _CholeskyFactor(mass) 
+    noise = np.random.default_rng(seed).standard_normal((nt, n_samples)).T
+    return F.multiply(noise, transpose=False)
 
 def _model_wave_fourier(
     input_coeffs: NDArray[np.floating],

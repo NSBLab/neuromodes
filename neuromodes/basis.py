@@ -6,7 +6,7 @@ geometric eigenmodes.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Literal, TypeAlias, assert_never, overload
 
 import numpy as np
 from scipy.sparse import diags
@@ -15,13 +15,13 @@ from neuromodes.stats import _dot_nd, _multiply_nd, cdistw, lstsqw
 from neuromodes.validation import (
     _check_n_modes,
     _check_n_verts,
+    _check_string_input,
     _process_mass_matrix,
     _process_mode_ids,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from typing import Literal, TypeAlias
 
     from numpy.typing import NDArray
     from scipy.sparse import csc_matrix
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     # from neuromodes.validation import _IntSequenceKind, _SeqSequenceKind
     from neuromodes.validation import ModeCountInput, ModeIdInput
 
-    _DecompositionKind: TypeAlias = Literal['project', 'regress']
+_DecompositionKind: TypeAlias = Literal['project', 'regress']
 
 @overload
 def decompose(
@@ -139,6 +139,7 @@ def decompose(
     mass = _process_mass_matrix(mass, data.shape[0])
     n_verts = _check_n_verts(data=data, emodes=emodes, mass=mass)
     mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, emodes.shape[1])
+    _check_string_input(method, _DecompositionKind, 'method')
 
     # Manipulate input/output shapes
     # output_shapes = [(len(m),) + data.shape[1:] for m in mode_ids]
@@ -164,8 +165,9 @@ def decompose(
         # TODO: if coeffs do not change
         for j, mids in enumerate(mode_ids):
             coeffs[j] = lstsqw(emodes[:, mids], data_2d, mass=mass)[0].reshape(coeffs[j].shape)
+
     else: 
-        raise ValueError(f"Invalid method '{method}'; must be 'project' or 'regress'.")
+        assert_never()
 
     return coeffs[0] if squeeze_output else coeffs # convert back to array if mode_counts was None/scalar
 
@@ -176,16 +178,16 @@ def decompose(
 def reconstruct(
     coeffs: NDArray[np.floating],
     emodes: NDArray[np.floating],
-    mode_counts: ModeCountInput | None = ...,
-    mode_ids: ModeIdInput | None = ...,
+    mode_counts: int | None = ...,
+    mode_ids: Sequence[int] | None = ...,
 ) -> NDArray[np.floating]: ...
 
 @overload
 def reconstruct(
     coeffs: list[NDArray[np.floating]],
     emodes: NDArray[np.floating],
-    mode_counts: ModeCountInput | None = ...,
-    mode_ids: ModeIdInput | None = ...,
+    mode_counts: Sequence[int] | None = ...,
+    mode_ids: Sequence[Sequence[int]] | None = ...,
 ) -> list[NDArray[np.floating]]: ...
 
 def reconstruct(
@@ -272,6 +274,7 @@ def filter_spectrum(
     # check n_verts and check_mass are inside decompose, so we don't need to do them here
     n_modes = _check_n_modes(emodes=emodes, evals=evals)
     mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
+    _check_string_input(method, _DecompositionKind, 'method')
 
     coeffs = decompose(data, emodes, method=method, mass=mass, mode_ids=mode_ids)
 
