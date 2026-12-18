@@ -823,5 +823,5 @@ def test_lstsqw_consistent_mass(solver):
 def test_mult_by_cholesky_non_spd():
     # create a symmetric indefinite scipy csc matrix
     A = sparse.csc_matrix([[1, 2], [2, 1]])
-    with pytest.warns(RuntimeWarning, match="invalid value encountered in sqrt"):
+    with pytest.raises(ValueError, match="not positive definite"):
         _ = _CholeskyFactor(A)

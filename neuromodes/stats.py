@@ -7,10 +7,11 @@ each vertex has Voronoi area/volume of 1.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal, TypeVar, overload
+import math
 
 import numpy as np
-from scipy.sparse import csc_matrix, diags, issparse
-from scipy.sparse.linalg import splu
+from scipy.sparse import csc_matrix, csr_matrix, diags, issparse
+from scipy.sparse.linalg import splu, spsolve_triangular
 from scipy.spatial.distance import cdist as scipy_cdist
 from scipy.spatial.distance import squareform as scipy_squareform
 
@@ -33,14 +34,8 @@ _ParcellationMethod = Literal['mean', 'sum']
 @overload
 def _multiply_nd(
     A: csc_matrix,
-    B: csc_matrix,
-) -> csc_matrix: ...
-
-@overload
-def _multiply_nd(
-    A: csc_matrix,
-    B: NDArray[np.floating],
-) -> NDArray[np.floating]: ...
+    B: T_Data,
+) -> T_Data: ...
 
 @overload
 def _multiply_nd(
@@ -77,17 +72,12 @@ def _multiply_nd(
     else:
         raise TypeError(f"Unsupported types for _multiply_nd: {type(A)} and {type(B)}")
 
+# TODO check type hints as csc_matrix --> csr matrix? for AT @ B
 @overload
 def _dot_nd(
     A: csc_matrix,
-    B: csc_matrix,
-) -> csc_matrix: ...
-
-@overload
-def _dot_nd(
-    A: csc_matrix,
-    B: NDArray[np.floating],
-) -> NDArray[np.floating]: ...
+    B: T_Data,
+) -> T_Data: ...
 
 @overload
 def _dot_nd(
@@ -831,12 +821,13 @@ def sigmoid_rescale(
     """
     return lower + (upper - lower) / (1 + np.exp(-steepness * (data - center)))
 
-# TODO add diagonal shortcuts - have to check sign too
+# TODO P1 add tests
+# TODO P5 add diagonal shortcuts - have to check sign too
 class _CholeskyFactor:
     """
-    Computes a Cholesky-derived square-root factor of a sparse symmetric positive definite
-    ``matrix`` (A). For a non-diagonal matrix, a fill-reducing permutation P is applied first. The
-    permuted matrix is factorized as
+    Computes a Cholesky-derived square-root factor of a real sparse symmetric positive definite
+    ``matrix`` (A). A fill-reducing permutation P is applied first so the permuted matrix is
+    factorized as
 
         PAPᵀ = LLᵀ,
 
@@ -844,38 +835,55 @@ class _CholeskyFactor:
 
         F = PᵀLP,
 
-    such that A = FFᵀ. Due to permutation, F is generally not triangular. If A is diagonal, L = Lᵀ =
-    F = Fᵀ = √A (element-wise; P = I).
+    such that A = FFᵀ. Due to permutation, F is generally not triangular.
 
     Parameters
     ----------
-    matrix : spmatrix
-        The symmetric positive definite matrix, of shape ``(n_verts, n_verts)``.
+    matrix : scipy.sparse.csc_matrix
+        The real symmetric positive definite matrix, of shape ``(n_verts, n_verts)``.
     """
+
     def __init__(self, matrix: csc_matrix):
+        # Prelims
+        if matrix.shape is None or matrix.shape[0] != matrix.shape[1]:
+            raise ValueError(f"Expected a square matrix, got shape {matrix.shape}.")
+
+        # Main factorisation
         # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ) and force
-        # diagonal pivots such that PAPᵀ = L_lu U_lu = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ
+        # diagonal pivots such that PAPᵀ = L_lu U_lu = L_lu D L_luᵀ = LLᵀ with L = L_lu √D.
         lu = splu(
             matrix,
             permc_spec="MMD_AT_PLUS_A",
             diag_pivot_thresh=0,
             options={"SymmetricMode": True},
         )
+        d = lu.U.diagonal()
+
+        # Checks
         if not np.array_equal(lu.perm_r, lu.perm_c):
             raise ValueError(
                 "LU decomposition of symmetric matrix did not yield symmetric permutation."
             )
+        if np.iscomplexobj(d):
+            raise ValueError("Expected a real symmetric positive definite matrix.")
+        if np.any(d <= 0):
+            raise ValueError(
+                "Matrix is not positive definite (non-positive pivot encountered)."
+            )
+        
+        L = csr_matrix(lu.L @ diags(np.sqrt(d)))
 
-        inv_sqrt_d = 1.0 / np.sqrt(lu.U.diagonal())
-        inv_perm_c = np.empty_like(lu.perm_c)
-        inv_perm_c[lu.perm_c] = np.arange(lu.perm_c.size)
+        # Get perms
+        perm = lu.perm_c
+        inv_perm = np.empty_like(perm)
+        inv_perm[perm] = np.arange(len(perm))
 
-        # L = Uᵀ D⁻¹ᐟ² in permuted order, then remap indices to form F = PᵀLP
-        L_coo = (lu.U.T @ diags(inv_sqrt_d)).tocoo()
-        self.F = csc_matrix(
-            (L_coo.data, (inv_perm_c[L_coo.row], inv_perm_c[L_coo.col])),
-            shape=L_coo.shape,
-        )
+        # Store attributes
+        self._n = matrix.shape[0]
+        self._perm = perm
+        self._inv_perm = inv_perm
+        self._L = L
+        self._F = F = L[perm, :].tocsc()[:, perm]
 
     def multiply(
         self,
@@ -883,21 +891,54 @@ class _CholeskyFactor:
         transpose: bool = False,
     ) -> T_Data:
         """
-        Multiplies the input data by the Cholesky-derived factor F or its transpose Fᵀ.
+        Multiplies the input data by the Cholesky-derived factor ``F`` or its transpose ``Fᵀ``.
 
         Parameters
         ----------
-        data : array-like
+        data : NDArray or scipy.sparse.csc_matrix
             The spatial maps, of shape ``(n_verts, ...)``.
         transpose : bool, optional
-            If ``True``, multiplies by Fᵀ instead of F. Default is ``False``.
+            If ``True``, multiplies by ``Fᵀ`` instead of ``F``. Default is ``False``.
 
         Returns
         -------
-        np.ndarray or scipy.sparse.csc_matrix
-            The result of the multiplication, of shape ``(n_verts, ...)``.
+        NDArray or scipy.sparse.csc_matrix
+            The result of the multiplication, with the same shape as ``data``.
         """
+        _check_n_verts(self._n, data=data)
         if transpose: 
-            return _dot_nd(self.F, data)
+            return _dot_nd(self._F, data)
         else: 
-            return _multiply_nd(self.F, data)
+            return _multiply_nd(self._F, data)
+
+    # TODO P5 consider making this support ND data
+    def solve(
+        self,
+        data: NDArray[np.floating],
+        transpose: bool = False,
+    ) -> NDArray[np.floating]:
+        """
+        Solves ``F x = data`` (or ``Fᵀ x = data`` when ``transpose=True``) using the permuted
+        triangular factor L.
+
+        Parameters
+        ----------
+        data : NDArray
+            Right-hand side spatial maps, of shape ``(n_verts, )`` or ``(n_verts, n_maps)``.
+        transpose : bool, optional
+            If ``True``, solves ``Fᵀ x = data`` instead of ``F x = data``. Default is ``False``.
+
+        Returns
+        -------
+        NDArray
+            The solution array ``x``, with the same shape as ``data``.
+        """
+        if data.ndim not in (1, 2):
+            raise ValueError(f"data must be 1D or 2D; got {data.ndim}D.")
+        _check_n_verts(self._n, data=data)
+
+        lhs = self._L.T if transpose else self._L
+        y = spsolve_triangular(lhs, data[self._inv_perm], lower=not transpose)
+
+        return y[self._perm]
+    
