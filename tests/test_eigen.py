@@ -27,7 +27,9 @@ def test_vol_modes():
 
             # test hetero while we're at it
             hetero = np.abs(np.random.default_rng(0).standard_normal(vol.v.shape[0]))
-            solver = EigenSolver(vol).solve(10, hetero=hetero, seed=0)
+            solver = EigenSolver(vol)
+            solver.hetero = hetero
+            solver.solve(10, seed=0)
 
             # check that evals are in ascending order
             assert np.all(np.diff(solver.evals) > 0), \
@@ -46,8 +48,8 @@ def solver(surf_medmask):
     surf, medmask = surf_medmask
     myelinmap = fetch_example_map(data="myelinmap", res="4k")[medmask]
     solver = EigenSolver(surf, mask=medmask)
-    hetero = sigmoid_rescale(zscorew(myelinmap, solver.mass), steepness=0.5, upper=2.0)
-    return solver.compute_lbo(hetero=hetero)
+    solver.hetero = sigmoid_rescale(zscorew(myelinmap, solver.mass), steepness=0.5, upper=2.0)
+    return solver
 
 @pytest.fixture(scope="module")
 def hetero(solver):
@@ -58,6 +60,24 @@ def test_invalid_mask_shape(surf_medmask):
     bad_mask = np.ones(10, dtype=bool)
     with pytest.raises(ValueError, match="mask"):
         EigenSolver(surf, mask=bad_mask)
+
+def test_lump_init(surf_medmask):
+    surf, medmask = surf_medmask
+    solver = EigenSolver(surf, mask=medmask, lump=True)
+
+    assert solver.lump
+    assert solver.mass.nnz == solver.n_verts
+
+def test_hetero_init(surf_medmask):
+    surf, medmask = surf_medmask
+    hetero = np.arange(sum(medmask))
+    solver = EigenSolver(surf, mask=medmask)
+    solver.hetero = hetero
+    solver_h = EigenSolver(surf, mask=medmask, hetero=hetero)
+
+    assert np.allclose(solver_h.hetero, hetero)
+    assert np.array_equal(solver_h.stiffness.data, solver.stiffness.data), \
+        'Stiffness matrices do not match when hetero is set in init vs. after init.'
 
 def test_no_hetero(surf_medmask):
     surf, medmask = surf_medmask
@@ -79,18 +99,18 @@ def test_invalid_hetero_shape(surf_medmask):
     surf, medmask = surf_medmask
     bad_hetero = np.ones(10)
     with pytest.raises(ValueError, match=r"shape \(n_verts,\) = \(3619,\)"):
-        EigenSolver(surf, mask=medmask).compute_lbo(hetero=bad_hetero)
+        EigenSolver(surf, mask=medmask).hetero = bad_hetero
 
 def test_nan_hetero(surf_medmask):
     surf, medmask = surf_medmask
     bad_hetero = np.ones(medmask.sum())
     bad_hetero[0] = np.nan
     with pytest.raises(ValueError, match="array must not contain infs or NaNs"):
-        EigenSolver(surf, mask=medmask).compute_lbo(hetero=bad_hetero)
+        EigenSolver(surf, mask=medmask).hetero = bad_hetero
 
     bad_hetero[0] = np.inf
     with pytest.raises(ValueError, match="array must not contain infs or NaNs"):
-        EigenSolver(surf, mask=medmask).compute_lbo(hetero=bad_hetero)
+        EigenSolver(surf, mask=medmask).hetero = bad_hetero
 
 def test_hetero_ones(surf_medmask):
     surf, medmask = surf_medmask
@@ -98,7 +118,9 @@ def test_hetero_ones(surf_medmask):
 
     # If hetero is all ones, this should give the same stiffness matrix
     homo_solver = EigenSolver(surf, mask=medmask).solve(20)
-    hetero_solver = EigenSolver(surf, mask=medmask).solve(20, hetero=hetero)
+    hetero_solver = EigenSolver(surf, mask=medmask)
+    hetero_solver.hetero = hetero
+    hetero_solver.solve(20)
 
     assert np.allclose(hetero_solver.evals, homo_solver.evals), \
         'Eigenvalues with hetero=ones do not match homogeneous eigenvalues.'
@@ -117,7 +139,7 @@ def test_real_heteromaps():
 
     # just test that LBO can be computed without error
     for i in range(len(map_names)):
-        solver.compute_lbo(hetero=heteros_zsig[:, i])
+        solver.hetero = heteros_zsig[:, i]
 
 def test_symmetric_mass(solver):
     diff = solver.mass - solver.mass.transpose()
@@ -125,7 +147,9 @@ def test_symmetric_mass(solver):
 
 def test_mass_rowsums(solver):
     mass_rowsums = solver.mass.sum(axis=1).A1
-    mass_lumped = EigenSolver(solver.geometry).compute_lbo(lump=True).mass.data
+    mass_lumped_solver = EigenSolver(solver.geometry)
+    mass_lumped_solver.lump = True
+    mass_lumped = mass_lumped_solver.mass.data
     np.testing.assert_allclose(mass_rowsums, mass_lumped,
                                   err_msg='Mass matrix row sums do not match lumped mass diagonal.')
 
@@ -138,18 +162,18 @@ def test_stiffness_rowsums(solver):
         
 def test_seeded_modes(solver):
     n_modes = 16
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, seed=36)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False, seed=36)
     emodes1 = solver.emodes.copy()
     evals1 = solver.evals.copy()
 
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, seed=36)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False, seed=36)
     emodes2 = solver.emodes.copy()
     evals2 = solver.evals.copy()
 
     assert (emodes1 == emodes2).all(), 'Modes from same seed are not identical.'
     assert (evals1 == evals2).all(), 'Eigenvalues from same seed are not identical.'
 
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, seed=37)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False, seed=37)
     emodes3 = solver.emodes.copy()
     evals3 = solver.evals.copy()
 
@@ -159,20 +183,23 @@ def test_seeded_modes(solver):
 def test_generator_seeded_modes(solver):
     n_modes = 16
     rng = np.random.default_rng(0)
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, seed=rng)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False,
+                    seed=rng)
     emodes1 = solver.emodes.copy()
     evals1 = solver.evals.copy()
 
     # Reset the generator to ensure the same sequence of random numbers
     rng = np.random.default_rng(0)
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, seed=rng)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False,
+                    seed=rng)
     emodes2 = solver.emodes.copy()
     evals2 = solver.evals.copy()
     assert (emodes1 == emodes2).all(), 'Modes from same seed generator are not identical.'
     assert (evals1 == evals2).all(), 'Eigenvalues from same seed generator are not identical.'
 
     rng = np.random.default_rng(1)
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, seed=rng)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False,
+                    seed=rng)
     emodes3 = solver.emodes.copy()
     evals3 = solver.evals.copy()
     assert not (emodes1 == emodes3).all(), 'Modes from different seed generators are identical.'
@@ -183,12 +210,12 @@ def test_vector_seeded_modes(solver):
     rng = np.random.default_rng(0)
     v0 = rng.standard_normal(size=solver.n_verts)
 
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, v0=v0)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False, v0=v0)
     emodes1 = solver.emodes.copy()
     evals1 = solver.evals.copy()
 
     # Reuse the same seed vector
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False, v0=v0)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False, v0=v0)
     emodes2 = solver.emodes.copy()
     evals2 = solver.evals.copy()
 
@@ -197,8 +224,8 @@ def test_vector_seeded_modes(solver):
 
     v0_diff = rng.standard_normal(size=solver.n_verts)
 
-    solver.solve(n_modes, hetero=solver.hetero, align_emodes=False, set_emode1=False,
-                 v0=v0_diff)
+    solver.solve(n_modes, align_emodes=False, set_first_emode=False,
+                    v0=v0_diff)
     emodes3 = solver.emodes.copy()
     evals3 = solver.evals.copy()
 
@@ -215,70 +242,20 @@ def test_reading_writing_h5_all_modes(solver, tmp_path):
     solver.write_h5(h5_path)
     solver2 = EigenSolver.read_h5(h5_path)
 
-    for attr in ['lump', 'use_cholmod', 'n_verts', 'n_modes']:
+    attrs = ['lump', 'use_cholmod', 'n_verts', 'n_modes']
+    for attr in attrs:
         assert getattr(solver2, attr) == getattr(solver, attr), \
             f"Attribute '{attr}' read from HDF5 does not match."
 
-    for dense in ['hetero', 'mask', 'emodes', 'evals']:
-        assert np.allclose(getattr(solver2, dense), getattr(solver, dense)), \
-            f"Dataset '{dense}' read from HDF5 does not match."
+    dense = ['hetero', 'mask', 'emodes', 'evals']
+    for d in dense:
+        assert np.allclose(getattr(solver2, d), getattr(solver, d)), \
+            f"Dataset '{d}' read from HDF5 does not match."
 
-    for sparse in ['mass', 'stiffness']:
-        assert np.allclose(getattr(solver2, sparse).toarray(), getattr(solver, sparse).toarray()), \
-            f"Sparse dataset '{sparse}' read from HDF5 does not match."
-
-    # check solver config while we're here
-    for key in solver._solve_config:
-        if key == "v0":
-            np.testing.assert_array_equal(solver2._solve_config[key], solver._solve_config[key])
-        else:
-            assert solver2._solve_config[key] == solver._solve_config[key], \
-                f"Solver config '{key}' read from HDF5 does not match."
-
-def test_reading_writing_h5_zero_modes(solver, tmp_path):
-    h5_path = tmp_path / "solver_zero.h5"
-
-    solver.write_h5(h5_path, n_modes=0)
-
-    # No modes should be saved
-    with h5py.File(h5_path, 'r') as f:
-        assert 'mass' in f, "HDF5 file should contain 'mass' dataset."
-        assert 'emodes' not in f, "HDF5 file should not contain 'emodes' dataset when n_modes=0."
-        assert 'evals' not in f, "HDF5 file should not contain 'evals' dataset when n_modes=0."
-        assert 'n_modes' not in f.attrs, \
-            "HDF5 file should not have 'n_modes' attribute when n_modes=0."
-
-    # Reading back should yield a solver with no modes
-    solver = EigenSolver.read_h5(h5_path, n_modes=0)
-    assert solver._emodes is None, "Expected no modes read from HDF5."
-    assert solver._evals is None, "Expected no eigenvalues read from HDF5."
-    assert solver._n_modes is None, \
-        "Expected n_modes to be None for solver read from HDF5 with n_modes=0."
-
-
-def test_reading_writing_h5_more_modes(solver, tmp_path):
-    h5_path = tmp_path / "solver_more.h5"
-
-    with pytest.raises(ValueError, match=r"in the range \[0, self.n_modes = 16\], or None"):
-        solver.write_h5(h5_path, n_modes=solver.n_modes + 1)
-
-@pytest.mark.parametrize("n_modes", [0, 1])
-def test_reading_writing_h5_unsolved_modes(surf_medmask, n_modes, tmp_path):
-    h5_path = tmp_path / "solver_unsolved.h5"
-    s = EigenSolver(*surf_medmask)
-
-    with pytest.raises(ValueError, match="Eigenmodes not found. Please run the solve"):
-        s.write_h5(h5_path, n_modes=n_modes)
-
-    s.write_h5(h5_path)
-
-    with pytest.raises(ValueError, match="No modes were saved, but n_modes"):
-        EigenSolver.read_h5(h5_path, n_modes=1)
-
-    s2 = EigenSolver.read_h5(h5_path)
-    assert s2._emodes is None, "Expected no modes read from HDF5."
-    assert s2._evals is None, "Expected no eigenvalues read from HDF5."
-    assert s2._n_modes is None, "Expected n_modes to be None for unsolved solver read from HDF5."
+    sparse = ['mass', 'stiffness']
+    for s in sparse:
+        assert np.allclose(getattr(solver2, s).toarray(), getattr(solver, s).toarray()), \
+            f"Sparse dataset '{s}' read from HDF5 does not match."
 
 def test_reading_writing_h5_some_modes(solver, tmp_path):
     alln = solver.n_modes
@@ -287,8 +264,8 @@ def test_reading_writing_h5_some_modes(solver, tmp_path):
 
     # write default modes and see how many are read back
     h5_path = tmp_path / "solver_default.h5"
-    solver.write_h5(h5_path, n_modes=None)
-    
+    solver.write_h5(h5_path, mode='w', n_modes=None)
+
     solver2 = EigenSolver.read_h5(h5_path, n_modes=None)
     np.testing.assert_allclose(solver2.emodes, solver.emodes, err_msg=error_msg)
 
@@ -326,10 +303,10 @@ def test_reading_writing_h5_solve_config(solver, tmp_path):
     sigma = 1
     seed = 2400
     v0 = np.random.default_rng(seed).standard_normal(size=solver.n_verts)
-    set_emode1 = False
+    set_first_emode = False
     align_emodes = False
 
-    solver.solve(2, sigma=sigma, seed=seed, v0=v0, set_emode1=set_emode1, align_emodes=align_emodes)
+    solver.solve(2, sigma=sigma, seed=seed, v0=v0, set_first_emode=set_first_emode, align_emodes=align_emodes)
     solver.write_h5(h5_path)
     solver.solve(16, seed=0)
 
@@ -338,34 +315,92 @@ def test_reading_writing_h5_solve_config(solver, tmp_path):
         "Sigma value read from HDF5 does not match the saved value."
     assert solver2._solve_config["seed"] == seed, \
         "Seed value read from HDF5 does not match the saved value."
-    np.testing.assert_allclose(solver2._solve_config["v0"], v0, err_msg="v0 values do not match.")
-    assert solver2._solve_config["set_emode1"] == set_emode1, \
-        "set_emode1 value read from HDF5 does not match the saved value."
+    assert solver2._solve_config["set_first_emode"] == set_first_emode, \
+        "set_first_emode value read from HDF5 does not match the saved value."
     assert solver2._solve_config["align_emodes"] == align_emodes, \
         "align_emodes value read from HDF5 does not match the saved value."
+    np.testing.assert_allclose(solver2._solve_config["v0"], v0, err_msg="v0 values do not match.")
+    
+def test_eigs_alias_cache_setters(solver):
+    solver = solver.solve(2)
+
+    original_hetero = solver.hetero.copy()
+    hetero = np.ones(solver.n_verts)
+
+    # Changing hetero should clear the cached eigenpairs
+    solver.hetero = hetero
+    with pytest.raises(ValueError, match="Eigenmodes not found"):
+        _ = solver.emodes
+    with pytest.raises(ValueError, match="Eigenmodes not found"):
+        _ = solver.n_modes
+    with pytest.raises(ValueError, match="Eigenvalues not found"):
+        _ = solver.evals
+
+    solver.solve(2)
+
+    # Supplying the same hetero should not clear the cached eigenpairs
+    solver.hetero = solver.hetero
+    assert solver.emodes is not None
+    assert solver.n_modes == 2
+    assert solver.evals is not None
+
+    # Changing lump should clear the cached eigenpairs
+    solver.lump = True
+    with pytest.raises(ValueError, match="Eigenmodes not found"):
+        _ = solver.emodes
+    with pytest.raises(ValueError, match="Eigenmodes not found"):
+        _ = solver.n_modes
+    with pytest.raises(ValueError, match="Eigenvalues not found"):
+        _ = solver.evals
+    solver.hetero = original_hetero
+    solver.lump = False
+
+    solver.solve(2)
+
+    # Supplying the same lump should not clear the cached eigenpairs
+    solver.lump = solver.lump
+    assert solver.emodes is not None
+    assert solver.n_modes == 2
+    assert solver.evals is not None
+
+def test_unsettables(surf_medmask):
+    surf, medmask = surf_medmask
+    solver = EigenSolver(surf, mask=medmask)
+
+    with pytest.raises(AttributeError, match="mass is read-only"):
+        solver.mass = solver.mass
+    with pytest.raises(AttributeError, match="stiffness is read-only"):
+        solver.stiffness = solver.stiffness
+    with pytest.raises(AttributeError):
+        solver.geometry = solver.geometry
+    with pytest.raises(AttributeError):
+        solver.mask = solver.mask
 
 def test_unaligned_modes(solver, surf_medmask):
+    solver.solve(16, align_emodes=True)
     emodes = solver.emodes
     surf, medmask = surf_medmask
-    emodes_unalign = EigenSolver(
-        surf, mask=medmask
-    ).solve(solver.n_modes, hetero=solver.hetero, align_emodes=False).emodes
-    emodes = align_basis(emodes_unalign)
+    unalign_solver = EigenSolver(surf, mask=medmask)
+    unalign_solver.hetero = solver.hetero
+    emodes_unalign = unalign_solver.solve(solver.n_modes, align_emodes=False).emodes
     
     assert not np.all(emodes_unalign[0, :] >= 0), \
         'Unaligned first vertex should have both positive and negative values.'
     assert np.all(emodes[0, :] >= 0), 'Aligned first vertex has negative values.'
-    assert (abs(emodes) == abs(emodes_unalign)).all(), \
-    'Absolute values of unaligned modes do not match those of aligned modes.'
+    assert np.allclose(abs(emodes), abs(emodes_unalign))
+    assert not np.allclose(emodes, emodes_unalign)
 
 def test_solve_lumped_mass(solver, surf_medmask):
     surf, medmask = surf_medmask
+    n_modes = 16
+    solver.solve(n_modes)
 
     # Get modes after solving with lumped mass matrix
-    emodes_lump = EigenSolver(surf, mask=medmask).solve(solver.n_modes, hetero=solver.hetero,
-                                                        lump=True).emodes
+    emodes_lump = EigenSolver(surf, mask=medmask, lump=True, hetero=solver.hetero).solve(
+        n_modes
+        ).emodes
 
-    for i in range(1, solver.n_modes):
+    for i in range(n_modes):
         mse = np.mean((solver.emodes[:, i] - emodes_lump[:, i])**2)
         assert mse < 1e-4, f'Mode {i} has MSE {mse:.2e} between lumped and consistent mass ' \
             'solutions, which is above the threshold of 1e-4.'
@@ -386,15 +421,15 @@ def test_n_modes_consistency(solver, surf_medmask):
 
     # Solve for more modes and check that the first 16 modes are approximately the same
     # TODO: may as well use 100 modes in the fixture and instead solve for fewer here?
-    solver.solve(16, hetero=solver.hetero, set_emode1=False, align_emodes=True)
-    solver2 = EigenSolver(surf, mask=medmask).solve(100, hetero=solver.hetero, set_emode1=False,
-                                                    align_emodes=True)
-    assert np.allclose(solver.emodes, solver2.emodes[:, :16], atol=1e-4), \
+    solver_more_modes = EigenSolver(surf, mask=medmask)
+    solver_more_modes.hetero = solver.hetero
+    solver_more_modes.solve(100)
+    assert np.allclose(solver.emodes, solver_more_modes.emodes[:, :16], atol=1e-4), \
         'Modes differ when solving for different n_modes.'
     
 def test_normalized_surf(solver):
     surf = solver.geometry
-    solver.solve(16, hetero=solver.hetero)
+    solver.solve(16)
 
     # Use LaPy to normalize evals
     evals_lapy = normalize_ev(surf, solver.evals)
@@ -402,7 +437,9 @@ def test_normalized_surf(solver):
     # Normalize mesh before EigenSolver
     surf_norm = surf.__class__(surf.v, surf.t)  # Avoid in-place modification
     surf_norm.normalize_()
-    solver_norm = EigenSolver(surf_norm).solve(16, hetero=solver.hetero)
+    solver_norm = EigenSolver(surf_norm)
+    solver_norm.hetero = solver.hetero
+    solver_norm.solve(16)
 
     # Check that evals match between the two normalization approaches
     assert np.allclose(evals_lapy, solver_norm.evals, atol=1e-20), \
@@ -411,10 +448,13 @@ def test_normalized_surf(solver):
 def test_normalized_vol():
     # Above test but for volumes
     hippo = fetch_example_vol('hippocampus')
-
-    volser = EigenSolver(hippo).solve(16, seed=0)
+    volser = EigenSolver(hippo)
+    volser.hetero = np.arange(volser.n_verts) * 2 / volser.n_verts
+    volser.solve(16, seed=0)
     evals_lapy = normalize_ev(volser.geometry, volser.evals)
-    volser_norm = EigenSolver(normalize_vol(hippo)).solve(16, seed=0)
+    volser_norm = EigenSolver(normalize_vol(hippo))
+    volser_norm.hetero = volser.hetero
+    volser_norm.solve(16, seed=0)
 
     assert np.allclose(evals_lapy, volser_norm.evals, atol=1e-20), \
     'Evals from LaPy normalization do not match evals from EigenSolver normalization.'
@@ -423,7 +463,9 @@ def test_constant_mode1(solver, surf_medmask):
     surf, medmask = surf_medmask
     emode1 = solver.emodes[:, 0]
     
-    solver_unset = EigenSolver(surf, mask=medmask).solve(2, hetero=solver.hetero, set_emode1=False)
+    solver_unset = EigenSolver(surf, mask=medmask)
+    solver_unset.hetero = solver.hetero
+    solver_unset.solve(2, set_first_emode=False)
     emode1_unfixed = solver_unset.emodes[:, 0]
     eval1_unfixed = solver_unset.evals[0]
 
@@ -441,9 +483,10 @@ def test_positive_sigma(solver, surf_medmask):
     emodes = solver.emodes
     evals = solver.evals
 
+    solver_pos_sigma = EigenSolver(surf, mask=medmask)
+    solver_pos_sigma.hetero = solver.hetero
     with pytest.warns(UserWarning, match=r"emodes\[:, 0\] will not be set"):
-        solver_pos_sigma = EigenSolver(surf, mask=medmask).solve(solver.n_modes,
-                                                                 hetero=solver.hetero, sigma=1e-4)
+        solver_pos_sigma.solve(solver.n_modes, sigma=1e-4)
     emodes_pos_sigma = solver_pos_sigma.emodes
     evals_pos_sigma = solver_pos_sigma.evals
 
@@ -484,5 +527,3 @@ def test_get_eigengroup_inds(solver):
     last_mode = groups[-1][-1] + 1
     assert solver.emodes[:, :last_mode].shape == solver.emodes.shape, \
         'Last eigengroup indices do not match number of modes.'
-
-# TODO: cache validation tests

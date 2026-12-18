@@ -24,6 +24,9 @@ def test_compute_gem_basic(solver):
     # shape
     assert conn.shape == (solver.n_verts, solver.n_verts)
 
+def test_compute_gem_properties(solver):
+    conn = solver.compute_gem(r=1.5)
+
     # symmetric
     assert (conn == conn.T).all()
 

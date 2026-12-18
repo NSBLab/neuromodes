@@ -754,7 +754,6 @@ def parcellate(
     -------
     np.ndarray
         The parcellated spatial maps, of shape ``(n_parcels, n_maps)``.
-    TODO consider also returning the parcellation matrix
 
     Raises
     ------

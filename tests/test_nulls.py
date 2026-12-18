@@ -4,7 +4,7 @@ import pytest
 from neuromodes.eigen import EigenSolver
 from neuromodes.io import fetch_example_surf
 from neuromodes.nulls import eigenstrap
-from neuromodes.stats import meanw, pdistw
+from neuromodes.stats import meanw, pdistw, stdw
 
 # Params and setup
 n_nulls = 100
@@ -126,6 +126,14 @@ def test_residual_options(solver, test_data, residual):
     assert nulls.shape == (solver.n_verts, n_nulls)
     assert np.isfinite(nulls).all(), \
         f"Nulls contain non-finite values for residual method '{residual}'"
+
+@pytest.mark.parametrize("resample", ['exact', 'range', None])
+def test_resample_options(solver, test_data, resample):
+    """Test different resample methods run without errors"""
+    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, resample=resample)
+    assert nulls.shape == (solver.n_verts, n_nulls)
+    assert np.isfinite(nulls).all(), \
+        f"Nulls contain non-finite values for resample method '{resample}'"
     
 @pytest.mark.parametrize("decomp_method", ['regress', 'project'])
 def test_decomp_options(solver, test_data, decomp_method):
@@ -175,17 +183,6 @@ def test_residual_permute(solver, test_data):
     assert np.allclose(np.sort(nulls_residuals, axis=0), np.sort(data_residuals)[:, np.newaxis]), \
         "Nulls should have permuted residuals added when residual='permute'"
 
-def test_resample_exact(solver, test_data):
-    """With resample=True, nulls should have same values as original data"""
-    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, resample="exact")
-    
-    # Check that each null has the exact same values as original data (just reordered)
-    for i in range(nulls.shape[1]):
-        null_sorted = np.sort(nulls[:, i])
-        data_sorted = np.sort(test_data)
-        assert np.allclose(null_sorted, data_sorted), \
-            f"Null {i} doesn't preserve data distribution"
-
 def test_resample_range(solver, test_data):
     """With resample='range', nulls should have same min and max as original data"""
     nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, resample="range")
@@ -193,11 +190,29 @@ def test_resample_range(solver, test_data):
     data_min = np.min(test_data)
     data_max = np.max(test_data)
     
-    for i in range(nulls.shape[1]):
-        null_min = np.min(nulls[:, i])
-        null_max = np.max(nulls[:, i])
+    for i, null in enumerate(nulls.T):
+        null_min = np.min(null)
+        null_max = np.max(null)
         assert np.isclose(null_min, data_min), f"Null {i} min is not close to data min"
         assert np.isclose(null_max, data_max), f"Null {i} max is not close to data max"
+
+def test_resample_none(solver, test_data, nulls):
+    """Nulls should preserve area-weighted mean of original data even without using resample='mean'"""
+    data_mean = meanw(test_data, solver.mass)
+    null_means = meanw(nulls, solver.mass)
+    assert np.allclose(null_means, data_mean, atol=1e-10), \
+        f"Null means are not close to data mean {data_mean}"
+
+def test_resample_exact(solver, test_data):
+    """With resample=True, nulls should have same values as original data"""
+    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, resample="exact")
+    
+    # Check that each null has the exact same values as original data (just reordered)
+    for i, null in enumerate(nulls.T):
+        null_sorted = np.sort(null)
+        data_sorted = np.sort(test_data)
+        assert np.allclose(null_sorted, data_sorted), \
+            f"Null {i} doesn't preserve data distribution"
 
 @pytest.fixture
 def test_data_2d(solver):

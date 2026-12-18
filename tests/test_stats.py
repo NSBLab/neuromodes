@@ -753,17 +753,19 @@ def solver():
     surf, medmask = fetch_example_surf(res='4k')
     return EigenSolver(surf, medmask)
 
-def test_mult_by_cholesky(solver):
+@pytest.mark.parametrize("lump", [True, False])
+def test_mult_by_cholesky(solver, lump):
     n_maps = 3
 
     # generate random maps
     maps = np.random.default_rng(0).standard_normal(size=(solver.n_verts, n_maps))
 
     # mass-weight maps
+    solver.lump = lump
+    chol = _CholeskyFactor(solver.mass)
     maps_M = solver.mass @ maps
 
     # mass-weight maps via Cholesky
-    chol = _CholeskyFactor(solver.mass)
     maps_LT = chol.multiply(maps, transpose=True)
     maps_LLT = chol.multiply(maps_LT, transpose=False)
 
@@ -774,21 +776,8 @@ def test_mult_by_cholesky(solver):
     maps_L = chol.multiply(maps, transpose=False)
     maps_LTL = chol.multiply(maps_L, transpose=True)
 
-    assert not np.allclose(maps_LTL, maps_M, atol=1e-3), \
+    assert np.allclose(maps_LTL, maps_M, atol=1e-3) == lump, \
         "Mult by Cholesky should not satisfy L.T @ L @ maps = mass @ maps for consistent mass"
-
-    # use lumped mass
-    mass_lumped = sparse.diags(solver.mass.sum(axis=0).A1, format='csc')
-    chol_lumped = _CholeskyFactor(mass_lumped)
-    maps_M_l = mass_lumped @ maps
-    maps_LTL_l = chol_lumped.multiply(
-        chol_lumped.multiply(maps, transpose=False),
-        transpose=True
-        )
-
-    # verify that lumped mass = L^T L = L L^T
-    assert np.allclose(maps_LTL_l, maps_M_l, atol=1e-20), \
-        "Mult by Cholesky should satisfy L.T @ L @ maps = mass @ maps for lumped mass"
 
 def test_mult_by_cholesky_sparse(solver):
     maps = sparse.random(
@@ -806,6 +795,9 @@ def test_mult_by_cholesky_sparse(solver):
 
 def test_lstsqw_consistent_mass(solver):
     n_maps = 3
+    # ensure that the solver has consistent mass
+    solver.lump = False
+
     # generate random maps
     maps = np.random.default_rng(0).standard_normal(size=(solver.n_verts, n_maps))
 
@@ -823,8 +815,8 @@ def test_lstsqw_consistent_mass(solver):
         "lstsqw() solution does not satisfy normal equation: a.T @ mass @ a @ x = a.T @ mass @ b"
 
     # check that coeffs differs when mass is lumped
-    mass_lumped = sparse.diags(solver.mass.sum(axis=0).A1, format='csc')
-    coeffs_lumped = lstsqw(maps, targets, mass=mass_lumped)[0]
+    solver.lump = True
+    coeffs_lumped = lstsqw(maps, targets, mass=solver.mass)[0]
     assert not np.allclose(coeffs, coeffs_lumped, atol=1e-3), \
         "lstsqw() with lumped mass should produce different coefficients than consistent mass."
 

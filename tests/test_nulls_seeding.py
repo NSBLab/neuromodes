@@ -21,7 +21,7 @@ n_nulls = 20
 rotation_options = ['qr', 'scipy']
 randomize_options = [True, False]
 residual_options = [None, 'permute'] # skip add for convenience as it has no randomisation
-# Skip decomp method as it is not related to seeding
+# Skip resample and decomp method as they are not related to seeding
 
 @pytest.fixture(scope='module')
 def solver(seed=None):
@@ -96,8 +96,8 @@ def test_seed_none(solver, test_data, rotation_method, randomize, residual):
 @pytest.mark.parametrize("rotation_method", rotation_options)
 @pytest.mark.parametrize("randomize", randomize_options)
 @pytest.mark.parametrize("residual", residual_options) 
-def test_randomize_randomize(solver, rotation_method, randomize, residual):
-    """Test that the rotation matrices are not affected by randomizing/residuals"""
+def test_randomize_resample(solver, rotation_method, randomize, residual):
+    """Test that the rotation matrices are not affected by randomizing/resampling"""
     # Generate beta coeffs at the group level so that they are not affected by randomization
     group_indices = np.floor(np.sqrt(np.arange(solver.n_modes))).astype(int)
     beta0_group = np.random.default_rng(None).normal(loc=1, size=(max(group_indices)+1, n_maps))
@@ -268,7 +268,7 @@ def test_compared_to_original_seed_outside(nulls_orig):
     map = (map - np.mean(map)) # to match original implementation which doesn't use the constant mode
 
     # Compute new nulls
-    solver = EigenSolver(mesh, mask=medmask).solve(n_modes, set_emode1=True)
+    solver = EigenSolver(mesh, mask=medmask).solve(n_modes, set_first_emode=True)
     np.random.seed(seed)            # matches original seed=seed 
     nulls_neuromodes = eigenstrap(
         emodes=solver.emodes,
@@ -313,7 +313,7 @@ def test_compared_to_original_seed_inside(nulls_orig):
     map = (map - np.mean(map)) # to match original implementation which doesn't use the constant mode
 
     # Compute new nulls
-    solver = EigenSolver(mesh, mask=medmask).solve(n_modes, set_emode1=True)
+    solver = EigenSolver(mesh, mask=medmask).solve(n_modes, set_first_emode=True)
     nulls_neuromodes = eigenstrap(
         emodes=solver.emodes,
         evals=solver.evals,

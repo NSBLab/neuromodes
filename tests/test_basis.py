@@ -15,14 +15,15 @@ def solver():
     randmap = np.random.default_rng(0).standard_normal(size=medmask.sum())
     solver = EigenSolver(surf, mask=medmask)
     hetero = sigmoid_rescale(zscorew(randmap, solver.mass), steepness=0.5, upper=2.0)
-    return solver.solve(n_modes=10, hetero=hetero)
+    solver.hetero = hetero
+    return solver.solve(n_modes=10)
 
 class TestIdentity: 
     @pytest.mark.parametrize("method", ['project', 'regress'])
     def test_identity_eigenmodes_1d(self, solver, method):
-        for i in range(solver.n_modes):
+        for i, emode in enumerate(solver.emodes.T):
             # Use an eigenmode as data
-            coeffs = decompose(solver.emodes[:, i], solver.emodes, mass=solver.mass, method=method)
+            coeffs = decompose(emode, solver.emodes, mass=solver.mass, method=method)
 
             # The mode should load onto only itself due to orthogonality
             coeffs_expected = np.zeros((solver.n_modes,))
@@ -30,12 +31,12 @@ class TestIdentity:
             np.testing.assert_allclose(coeffs, coeffs_expected, atol=ATOL[method])
 
             recon = reconstruct(coeffs, solver.emodes)
-            np.testing.assert_allclose(recon, solver.emodes[:, i], atol=ATOL[method])
+            np.testing.assert_allclose(recon, emode, atol=ATOL[method])
 
-            filtered = filter_spectrum(solver.emodes[:, i], solver.emodes, solver.evals, mass=solver.mass, method=method)
-            np.testing.assert_allclose(filtered, solver.emodes[:, i], atol=ATOL[method])
+            filtered = filter_spectrum(emode, solver.emodes, solver.evals, mass=solver.mass, method=method)
+            np.testing.assert_allclose(filtered, emode, atol=ATOL[method])
 
-            error = calc_recon_error(solver.emodes[:, i], filtered, mass=solver.mass, metric='euclidean')
+            error = calc_recon_error(emode, filtered, mass=solver.mass, metric='euclidean')
             np.testing.assert_allclose(error, 0, atol=ATOL[method])
 
     @pytest.mark.parametrize("method", ['project', 'regress'])
