@@ -13,6 +13,18 @@ def solver():
 
     return EigenSolver(surf, mask=~medmask).solve(n_modes)
 
+def test_compute_gem_basic(solver):
+    conn = compute_gem(
+        solver.emodes, 
+        solver.evals, 
+        mass=solver.mass,
+        r=1.5, 
+        mode_counts=solver.emodes.shape[1]
+        )
+
+    # shape
+    assert conn.shape == (solver.n_verts, solver.n_verts)
+
 def test_compute_gem_properties(solver):
     emodes = solver.emodes
     mass = solver.mass
@@ -78,14 +90,14 @@ def test_invalid_k_value(bad_k, solver):
     emodes = solver.emodes
     evals = solver.evals
     with pytest.raises(ValueError, match=r"mode_counts"):
-        compute_gem(emodes, evals, r=1.0, mode_counts=bad_k)
+        compute_gem(emodes, evals, mode_counts=bad_k)
 
 @pytest.mark.parametrize("bad_k", [2.5])
 def test_invalid_k_type(bad_k, solver):
     emodes = solver.emodes
     evals = solver.evals
     with pytest.raises(TypeError, match=r"mode_counts"):
-        compute_gem(emodes, evals, r=1.0, mode_counts=bad_k)
+        compute_gem(emodes, evals, mode_counts=bad_k)
 
 def test_numpy_types(solver):
     emodes = solver.emodes
@@ -107,7 +119,7 @@ def test_pinv_changes_results(solver):
     connw = compute_gem(emodes, evals, r=r, mode_counts=k, weighted_pinv=True, mass=mass)
     assert not np.allclose(conn, connw)
 
-def test_nodestrength(solver):
+def test_node_strength(solver):
     emodes = solver.emodes
     evals = solver.evals
     mass = solver.mass
@@ -124,3 +136,23 @@ def test_nodestrength(solver):
     conn_k1 = compute_gem(emodes, evals, r=10.0, mode_counts=1, mass=mass)
     node_strength_k1 = np.dot(areas, conn_k1)
     assert np.corrcoef(node_strength_k1, areas)[0, 1] > 0.999
+    
+def test_massless_warning(): 
+    emodes = np.random.rand(10, 5)
+    evals = np.random.rand(5)
+    with pytest.warns(UserWarning, match="Mass matrix not provided"):
+        compute_gem(emodes, evals, r=1.0, mode_counts=2)
+
+def test_emodes_must_be_2d():
+    emodes = np.array([1.0, 2.0, 3.0])  # 1D
+    evals = np.array([1.0, 2.0, 3.0])
+    with pytest.raises(IndexError):
+        compute_gem(emodes, evals, r=1.0, mode_counts=2)
+
+def test_eval_length_mismatch_raises():
+    # construct an emodes array with 3 columns so the eval length
+    # mismatch triggers the ValueError
+    emodes = np.random.rand(4, 3)
+    evals = np.array([1.0, 2.0])  # length doesn't match 3 columns
+    with pytest.raises(ValueError):
+        compute_gem(emodes, evals, r=1.0, mode_counts=2)
