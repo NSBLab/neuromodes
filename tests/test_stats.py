@@ -719,8 +719,15 @@ class TestParcellate:
     def test_parcellate_invalid_method(self, random_2d, parcellation):
         X, _, eye, _ = random_2d
         
-        with pytest.raises(ValueError, match="method must be 'mean' or 'sum'"):
-            parcellate(X, parcellation, mass=eye, method='foo') # type: ignore
+        with pytest.raises(ValueError, match="must be 'mean' or 'sum'; got how2say."):
+            parcellate(X, parcellation, mass=eye, method='how2say')
+    
+    def test_parcellate_invalid_parc_dim(self, random_2d, parcellation):
+        X, _, eye, _ = random_2d
+        parc_3d = np.reshape(parcellation, (-1, 1, 1))
+        
+        with pytest.raises(ValueError, match="Parcellation map must be 1D"):
+            parcellate(X, parc_3d, mass=eye)
 
     # TODO add tests for 2d parcellation array (parcellation passed through)
     # TODO: add something similar to MGH's example where a simple function is irregularly sampled

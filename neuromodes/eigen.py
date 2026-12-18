@@ -25,6 +25,7 @@ from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import Any
 
     from nibabel.gifti.gifti import GiftiImage
     from numpy.random import Generator
@@ -546,6 +547,7 @@ class EigenSolver(Solver):
             use_cholmod = bool(f.attrs['use_cholmod'])
             n_verts = cast(int, f.attrs['n_verts'])
 
+            solve_config: dict[str, Any] | None = None
             if "solve_config" in f:
                 config_attrs = f["solve_config"].attrs
                 solve_config = {"_is_seed_generator": False}
@@ -554,10 +556,8 @@ class EigenSolver(Solver):
                 solve_config["sigma"] = float(config_attrs["sigma"])
                 if "seed" in config_attrs:
                     solve_config["seed"] = int(config_attrs["seed"])
-                if "v0" in f["solve_config"]:
+                if "solve_config/v0" in f:
                     solve_config["v0"] = _read_nparray_from_h5(f, "solve_config/v0")
-            else:
-                solve_config = None
 
             if "n_modes" in f.attrs and "emodes" in f and (n_modes is None or n_modes != 0):
                 emodes = _read_nparray_from_h5(f, "emodes", (slice(None), slice(None, n_modes)))
@@ -700,8 +700,9 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating]:
         """
-        This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes`` and
-        ``evals`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes``,
+        ``evals``, ``mass``, and ``checks`` are passed automatically by the ``EigenSolver``
+        instance.
         """
         from neuromodes.network import compute_gem as _compute_gem
 
