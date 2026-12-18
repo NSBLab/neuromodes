@@ -74,7 +74,7 @@ def test_null_means(solver, size, rotation_method, decomp_method, randomize, res
 # Test validation of input parameters
 def test_invalid_residual_parameter(solver, test_data):
     """Should raise ValueError for invalid residual parameter"""
-    with pytest.raises(ValueError, match="Invalid residual method"):
+    with pytest.raises(ValueError, match="Invalid value for input"):
         solver.eigenstrap(test_data, residual='invalid')
 
 def test_shape_mismatch_data_emodes(solver, test_data):
@@ -174,13 +174,6 @@ def test_residual_permute(solver, test_data):
         "Nulls should not have original residuals added exactly when residual='permute'"
     assert np.allclose(np.sort(nulls_residuals, axis=0), np.sort(data_residuals)[:, np.newaxis]), \
         "Nulls should have permuted residuals added when residual='permute'"
-    
-def test_null_means(solver, test_data, nulls):
-    """Nulls should preserve area-weighted mean of original data"""
-    data_mean = meanw(test_data, solver.mass)
-    null_means = meanw(nulls, solver.mass)
-    assert np.allclose(null_means, data_mean, atol=1e-10), \
-        f"Null means are not close to data mean {data_mean}"
 
 def test_resample_exact(solver, test_data):
     """With resample=True, nulls should have same values as original data"""

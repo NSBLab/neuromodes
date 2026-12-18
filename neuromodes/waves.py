@@ -6,7 +6,7 @@ surfaces.
 from __future__ import annotations
 
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, Literal, cast, overload
+from typing import TYPE_CHECKING, Literal, assert_never, cast, overload
 from warnings import warn
 
 import numpy as np
@@ -18,14 +18,13 @@ from scipy.sparse.linalg import eigsh, splu
 
 from neuromodes.basis import decompose, reconstruct
 from neuromodes.stats import _CholeskyFactor
-from neuromodes.validation import _check_n_verts, _process_mass_matrix
+from neuromodes.validation import _check_n_verts, _check_string_input, _process_mass_matrix
 
 if TYPE_CHECKING:
-    from typing import Literal
-
     from scipy.sparse import csc_matrix
 
-    _PDEKind = Literal["fourier", "ode", "fem"]
+_SimMethod = Literal["fourier", "ode", "fem"]
+_BalloonMethod = Literal["fourier", "ode"]
 
 # TODO P3: add mode_counts
 def sim_nft_waves(
@@ -37,7 +36,7 @@ def sim_nft_waves(
     mass: csc_matrix | None = None, # must explicitly be provided for FEM
     stiffness: csc_matrix | None = None, # only used for FEM
     gamma: float = 116.0,
-    method: _PDEKind = "fourier",
+    method: _SimMethod = "fourier",
     speed_limits: tuple[float, float] | None = (0, 150),
     hetero: NDArray[np.floating] | None = None,
     fft_pad_tol: float | Literal['nt'] = 1e-4,
@@ -196,8 +195,7 @@ def sim_nft_waves(
                               "neuromodes[cache]).")
 
     # Check that appropriate inputs are provided for the chosen PDE method
-    if method not in ['fourier', 'ode', 'fem']:
-        raise ValueError(f"Invalid PDE method '{method}'; must be 'fourier', 'ode', or 'fem'.")
+    _check_string_input(method, _SimMethod, 'method')
     if method == 'fem': 
         if mass is None or stiffness is None:
             raise ValueError(f"Mass and stiffness matrices must be provided for {method} method.")
@@ -250,8 +248,10 @@ def sim_nft_waves(
         input_coeffs = decompose(ext_input, emodes, mass=mass)
         if method == 'fourier':
             activity_coeffs = _model_wave_fourier(input_coeffs, dt, r, gamma, evals, fft_pad_tol, n_jobs)
-        else: # method == 'ode'
+        elif method == 'ode':
             activity_coeffs = _model_wave_ode(input_coeffs, dt, r, gamma, evals)
+        else: 
+            assert_never()
         return reconstruct(activity_coeffs, emodes)
 
 
@@ -460,7 +460,7 @@ def balloon_model(
     k1: float = 3.72,
     k2: float = 0.527,
     k3: float = 0.48,
-    method: _PDEKind = "fourier",
+    method: _BalloonMethod = "fourier",
     fft_pad_tol: float | Literal['nt'] = 1e-4,
     mass: csc_matrix | None = None,
     n_jobs: int = 1
@@ -554,6 +554,7 @@ def balloon_model(
     """
     mass = _process_mass_matrix(mass, emodes.shape[0])
     _check_n_verts(emodes=emodes, activity=activity, mass=mass)
+    _check_string_input(method, _BalloonMethod, 'method')
 
     if np.isnan(activity).any():
         raise ValueError("activity contains NaN values, which are not allowed.")
@@ -583,10 +584,12 @@ def balloon_model(
         bold_coeffs = _model_balloon_fourier(
             activity_coeffs, dt, fft_pad_tol, n_jobs, kappa, tau, alpha, rho, V_0, w_f, k1, k2, k3
         )
-    else:
+    elif method == 'ode':
         bold_coeffs = _model_balloon_ode(
             activity_coeffs, dt, kappa, tau, alpha, rho, V_0, gamma_h, k1, k2, k3
         )
+    else: 
+        assert_never()
 
     # Transform timeseries from modal coefficients back to vertex space
     return reconstruct(bold_coeffs, emodes)

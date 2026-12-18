@@ -733,7 +733,7 @@ class TestParcellate:
     def test_parcellate_invalid_method(self, random_2d, parcellation):
         X, _, eye, _ = random_2d
         
-        with pytest.raises(ValueError, match="must be 'mean' or 'sum'; got how2say."):
+        with pytest.raises(ValueError, match="Invalid value for input"):
             parcellate(X, parcellation, mass=eye, method='how2say')
     
     def test_parcellate_invalid_parc_dim(self, random_2d, parcellation):

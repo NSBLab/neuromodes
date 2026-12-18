@@ -201,7 +201,7 @@ def test_sim_nft_waves_invalid_input_shape(solver):
 
 def test_sim_nft_waves_invalid_method(solver, ext_input):
 
-    with pytest.raises(ValueError, match="Invalid PDE method 'zote'"):
+    with pytest.raises(ValueError, match="Invalid value for input"):
         solver.sim_nft_waves(ext_input=ext_input, dt=dt, method='zote')
 
 @pytest.mark.filterwarnings("ignore:invalid value encountered in dot:RuntimeWarning")

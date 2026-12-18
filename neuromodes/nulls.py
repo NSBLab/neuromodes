@@ -6,7 +6,7 @@ autocorrelation structure through random rotation of geometric eigenmodes.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, assert_never
 from warnings import warn
 
 import numpy as np
@@ -15,7 +15,7 @@ from scipy.stats import special_ortho_group
 from neuromodes.basis import decompose, reconstruct
 from neuromodes.eigen import get_eigengroup_inds
 from neuromodes.stats import _multiply_nd
-from neuromodes.validation import _check_n_modes, _check_n_verts, _process_mass_matrix
+from neuromodes.validation import _check_n_modes, _check_n_verts, _check_string_input, _process_mass_matrix
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -23,16 +23,20 @@ if TYPE_CHECKING:
 
     from neuromodes.basis import _DecompositionKind
 
+_ResampleMethod = Literal['exact', 'range']
+_ResidualMethod = Literal['add', 'permute']
+_RotationMethod = Literal['qr', 'scipy']
+
 def eigenstrap(
     data: NDArray[np.floating],
     emodes: NDArray[np.floating],
     evals: NDArray[np.floating], 
     n_nulls: int = 1000,
-    resample: Literal['exact', 'range'] | None = None,
-    residual: Literal['add', 'permute'] | None = 'add',
+    resample: _ResampleMethod | None = None,
+    residual: _ResidualMethod | None = 'add',
     randomize: bool = False,
     n_groups: int | None = None,
-    rotation_method: str = 'qr',
+    rotation_method: _RotationMethod = 'qr',
     decomp_method: _DecompositionKind = 'project',
     mass: csc_matrix | None = None,
     seed: int | NDArray | None = None
@@ -283,12 +287,9 @@ def eigenstrap(
     groups = get_eigengroup_inds(n_modes)
     
     # residual and resample
-    if residual not in (None, 'add', 'permute'):
-        raise ValueError(f"Invalid residual method '{residual}'; must be 'add', 'permute', or "
-                         "None.")
-    if resample not in (None, 'exact', 'range'):
-        raise ValueError(f"Invalid resampling method '{resample}'; must be 'exact', 'range', or "
-                         "None.")
+    _check_string_input(residual, _ResidualMethod, 'residual', allow_none=True)
+    _check_string_input(resample, _ResampleMethod, 'resample', allow_none=True)
+    _check_string_input(rotation_method, _RotationMethod, 'rotation_method', allow_none=False)
     
     # seed : Need to ultimately generate n_nulls * 3 Generators to use for each step of the process
     # (randomize, residual, rotate). (i) If `seed` is an array of shape (n_nulls,), we use each seed
@@ -327,8 +328,7 @@ def eigenstrap(
             if seed is not None: # allow legacy seeding to set the seed inside or outside the function call
                 np.random.seed(seed) 
     else: 
-        raise ValueError(f"Invalid rotation method '{rotation_method}'; must be 'qr' or 'scipy'.")
-
+        assert_never()
 
     # Main calculations
     sqrt_evals = np.sqrt(evals[:n_modes])
@@ -371,6 +371,8 @@ def eigenstrap(
         elif residual == 'permute':
             for i, s in enumerate(seeds_residual):
                 nulls[..., i] += np.random.default_rng(s).permutation(residual_data, axis=0)
+        else: 
+            assert_never()
 
     # Resample values to match the original distribution or its range
     if resample == 'exact':
@@ -386,6 +388,8 @@ def eigenstrap(
         data_max = data.max(axis=0, keepdims=True)[..., np.newaxis]
         nulls = ((nulls - nulls_min) / (nulls_max - nulls_min)
                  * (data_max - data_min) + data_min)
+    elif resample is not None:
+        assert_never()
 
     return nulls
 

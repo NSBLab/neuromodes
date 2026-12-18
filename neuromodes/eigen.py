@@ -555,9 +555,9 @@ class EigenSolver(Solver):
                 solve_config = {"_is_seed_generator": False}
                 solve_config["set_emode1"] = bool(config_attrs["set_emode1"])
                 solve_config["align_emodes"] = bool(config_attrs["align_emodes"])
-                solve_config["sigma"] = float(config_attrs["sigma"])
+                solve_config["sigma"] = cast(float, config_attrs["sigma"])
                 if "seed" in config_attrs:
-                    solve_config["seed"] = int(config_attrs["seed"])
+                    solve_config["seed"] = cast(int, config_attrs["seed"])
                 if "solve_config/v0" in f:
                     solve_config["v0"] = _read_nparray_from_h5(f, "solve_config/v0")
 

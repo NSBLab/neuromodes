@@ -221,8 +221,7 @@ class TestInvalid:
             decompose(np.ones(solver.n_verts), solver.emodes)
 
     def test_decompose_invalid_method(self, solver):
-        with pytest.raises(ValueError,
-                        match="Invalid method 'foo'; must be 'project' or 'regress'."):
+        with pytest.raises(ValueError, match="Invalid value for input"):
             decompose(np.ones(solver.n_verts), solver.emodes, method='foo', mass=solver.mass) # type: ignore
 
 

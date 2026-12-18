@@ -16,6 +16,7 @@ from scipy.spatial.distance import squareform as scipy_squareform
 
 from neuromodes.validation import (
     _check_n_verts,
+    _check_string_input,
     _process_area_vector,
     _process_mass_matrix,
     _process_parcellation_matrix,
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 
     T_Data = TypeVar("T_Data", csc_matrix, NDArray[np.floating])
 
+_ParcellationMethod = Literal['mean', 'sum']
 
 @overload
 def _multiply_nd(
@@ -728,7 +730,7 @@ def parcellate(
     data: NDArray[np.floating],
     parcellation: NDArray[np.integer],
     mass: csc_matrix | NDArray[np.floating] | None,
-    method: Literal['mean', 'sum'] = 'mean'
+    method: _ParcellationMethod = 'mean'
 ) -> NDArray[np.floating]:
     """
     Mass-weighted parcellation of each brain map.
@@ -765,6 +767,7 @@ def parcellate(
     n_verts = _check_n_verts(data=data, parcellation=parcellation)
     parc = _process_parcellation_matrix(parcellation)
     mass = _process_mass_matrix(mass, n_verts)
+    _check_string_input(method, _ParcellationMethod, 'method')
     
     PTM = _dot_nd(parc, mass)
     PTMD = _multiply_nd(PTM, data)
@@ -782,7 +785,7 @@ def parcellate(
             options={'SymmetricMode': True}
             ).solve(PTMD)
     else: 
-        raise ValueError(f"method must be 'mean' or 'sum'; got {method}.")
+        assert_never()
 
 def sigmoid_rescale(
     data: NDArray[np.floating],
