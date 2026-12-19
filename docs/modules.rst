@@ -72,6 +72,7 @@ API Reference
 
    decompose
    reconstruct
+   filter_spectrum
    calc_recon_error
 
 .. _ref_waves:
