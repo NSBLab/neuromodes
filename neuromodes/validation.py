@@ -111,14 +111,8 @@ def _check_symmetric(
     if mat.shape is None or mat.ndim != 2 or mat.shape[0] != mat.shape[1]:
         raise ValueError(f"{name} matrix must be square; got shape {mat.shape}.")
 
-    diff = mat - mat.T
-    if diff.nnz > 0:
-        # TODO: consider if we need the extra if, depending on if 0 entries contribute to nnz
-        max_entry = float(np.max(np.abs(mat.data))) if mat.nnz > 0 else 0.0  
-        if float(np.max(np.abs(diff.data))) > atol + rtol * max_entry:
-            raise ValueError(
-                f"{name} matrix must be symmetric within rtol={rtol}, atol={atol}."
-            )
+    if not _is_symmetric(mat, rtol=rtol, atol=atol):
+        raise ValueError(f"{name} matrix must be symmetric within rtol={rtol}, atol={atol}.")
 
 def _check_one_component(
     mat: csc_matrix,
@@ -417,3 +411,16 @@ def _is_integer_sequence_of_sequences(x) -> TypeGuard[Sequence[Sequence[int]]]:
     Check if x is an sequence of sequences of integers.
     """
     return _is_nonstring_sequence(x) and all(_is_integer_sequence(i) for i in x)
+
+def _is_symmetric(mat: csc_matrix, rtol: float = 1e-8, atol: float = 1e-12) -> bool:
+    """
+    Check if a sparse matrix is symmetric within given tolerances.
+    """
+    if mat.shape is None or mat.ndim != 2 or mat.shape[0] != mat.shape[1]:
+        return False
+
+    diff = mat - mat.T
+    if diff.nnz > 0:
+        max_entry = float(np.max(np.abs(mat.data))) if mat.nnz > 0 else 0.0  
+        return float(np.max(np.abs(diff.data))) <= atol + rtol * max_entry
+    return True

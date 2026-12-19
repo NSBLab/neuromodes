@@ -9,13 +9,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal, overload
 
 import numpy as np
-from scipy.sparse import csc_matrix, issparse
+from scipy.sparse import csc_matrix, issparse, spmatrix
 from scipy.sparse.linalg import splu
 from scipy.spatial.distance import cdist as scipy_cdist
 from scipy.spatial.distance import squareform as scipy_squareform
 
 from neuromodes.validation import (
     _check_n_verts,
+    _is_symmetric,
     _process_area_vector,
     _process_mass_matrix,
     _process_parcellation_matrix,
@@ -617,36 +618,6 @@ def pdistw(
         return scipy_squareform(D2, force='tovector', checks=False)
     return D2
 
-def solvew(
-    data_a: NDArray[np.floating],
-    data_b: NDArray[np.floating],
-    mass: csc_matrix | NDArray[np.floating] | None
-) -> NDArray[np.floating]:
-    """
-    Solves the weighted least squares problem using the normal equations (aᵀMa)x = aᵀMb, where
-    M is the mass matrix. See https://en.wikipedia.org/wiki/Weighted_least_squares#Motivation
-    for details. Consider instead using :func:`lstsqw` for a numerically stable approximation.
-
-    Parameters
-    ----------
-    data_a : array-like
-        The basis maps of shape ``(n_verts, n_maps_a)``.
-    data_b : array-like
-        The target maps of shape ``(n_verts, n_maps_b)``.
-    mass : array-like
-        The mass matrix, of shape ``(n_verts, n_verts)``.
-
-    Returns
-    -------
-    np.ndarray
-        The solution to the weighted least squares problem, of shape ``(n_maps_a, n_maps_b)``.
-    """
-    a, b = data_a, data_b
-    n_verts = _check_n_verts(a=a, b=b)
-    mass = _process_mass_matrix(mass, n_verts)
-    # Solves (a'Wa)x = (a'Wb)
-    return np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)
-
 def lstsqw(
     data_a: NDArray[np.floating],
     data_b: NDArray[np.floating],
@@ -655,8 +626,8 @@ def lstsqw(
 ) -> tuple[NDArray[np.floating], NDArray[np.floating], np.int32, NDArray[np.floating]]: 
     """
     Solve the linear system Ax = b, where A and b are sets of spatial maps (e.g., basis maps
-    and target maps, respectively), by minimising the mass-weighted squared L₂ norm 
-    (b-Ax)ᵀ M (b-Ax) (see Notes).
+    and target maps, respectively), by minimising the mass-weighted sum of squared residuals
+    (b-Ax)ᵀM(b-Ax) (see Notes).
 
     Parameters
     ----------
@@ -670,7 +641,7 @@ def lstsqw(
         Cut-off ratio for small singular values of ``data_a``. For the purposes of rank
         determination, singular values are treated as zero if they are smaller than ``rcond`` times
         the largest singular value of ``data_a``. The default uses the machine precision times
-        ``max(n_verts, n_maps_a)``. Passing -1 will use machine precision. 
+        ``max(n_verts, n_maps_a)``. Passing ``-1`` will use machine precision. 
 
     Returns
     -------
@@ -680,38 +651,90 @@ def lstsqw(
 
     Notes
     -----
-    For discretized spatial maps, we want to minimize the mass-weighted L₂ norm. By leveraging the
-    Cholesky decomposition of the symmetric positive definite mass matrix (M = LLᵀ), we can
-    transform the mass-weighted norm into a typical Euclidean norm:
+    For discretized spatial maps, we want to minimize the mass-weighted sum of squared residuals. By
+    leveraging a Cholesky-like decomposition of the symmetric positive definite mass matrix (M =
+    FFᵀ), we can transform the mass-weighted sum of squared residuals into a typical Euclidean sum
+    of squared residuals:
     
-    ||b-Ax||₂²_mass = (b-Ax)ᵀM(b-Ax)
-                    = (b-Ax)ᵀLLᵀ(b-Ax)
-                    = (Lᵀ(b-Ax))ᵀ(Lᵀ(b-Ax))
-                    = ((Lᵀb)-(LᵀA)x)ᵀ((Lᵀb)-(LᵀA)x)
-                    = ||(Lᵀb)-(LᵀA)x||₂²_Euclidean
+    (b-Ax)ᵀM(b-Ax) = (b-Ax)ᵀFFᵀ(b-Ax)
+                   = (Fᵀ(b-Ax))ᵀ(Fᵀ(b-Ax))
+                   = ((Fᵀb)-(FᵀA)x)ᵀ((Fᵀb)-(FᵀA)x)
     
     The above tells us that we can still use a standard least squares solver if we simply scale the
-    data by Lᵀ. This is equivalent to using ``np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)`` but
-    is more efficient and numerically stable. Note that for lumped (diagonal) mass, L = Lᵀ = √M
+    data by Fᵀ. This is equivalent to using ``np.linalg.solve(a.T @ mass @ a, a.T @ mass @ b)`` but
+    is more efficient and numerically stable. Note that for lumped (diagonal) mass, F = Fᵀ = √M
     (element-wise).
     """
     n_verts = _check_n_verts(data_a=data_a, data_b=data_b)
     mass = _process_mass_matrix(mass, n_verts)
 
-    # (currently) we only support the same input shapes as np.linalg.lstsq
-    if data_a.ndim != 2:
-        raise ValueError(f"data_a must be 2D; got {data_a.ndim}D.")
-    if data_b.ndim not in (1, 2):
-        raise ValueError(f"data_b must be 1D or 2D; got {data_b.ndim}D.")
+    if data_a.ndim == 1:
+        data_a = data_a[:, None]
+    if data_b.ndim == 1:
+        data_b = data_b[:, None]
 
-    # apply mass matrix to both a and b efficiently
-    ab = np.column_stack([data_a, data_b])
-    LT_ab = _mult_by_cholesky(ab, mass, transpose=True)
-    LT_a, LT_b = np.hsplit(LT_ab, [data_a.shape[1]])
-    LT_b = np.reshape(LT_b, data_b.shape) # ensure shape is correct for 1D case
+    # scale data by transposed Cholesky-like factor of mass matrix (concatenate for efficiency)
+    chol = _CholeskyFactor(mass)
+    FT_a = chol.multiply(data_a, transpose=True)
+    FT_b = chol.multiply(data_b, transpose=True)
 
     # Get results from standard least squares solver
-    return np.linalg.lstsq(LT_a, LT_b, rcond=rcond)
+    return np.linalg.lstsq(FT_a, FT_b, rcond=rcond)
+
+# Separate function so that we don't have to output residuals/rank/s-values
+def _lstsqw_sparse(
+    data_a: spmatrix,
+    data_b: NDArray[np.floating],
+    mass: spmatrix | NDArray[np.floating] | None
+) -> NDArray[np.floating]:
+    """
+    Solve the linear system Ax = b by minimising the mass-weighted sum of squared residuals
+    (b-Ax)ᵀM(b-Ax).
+
+    This function is equivalent to ``lstsqw()[0]`` but is optimised for sparse ``data_a`` and dense
+    ``data_b``. Since ``scipy.sparse.linalg.splu()`` cannot handle rectangular systems, such systems
+    are solved using the normal equations, which squares the condition number of the system.
+
+    Parameters
+    ----------
+    data_a : sparse matrix
+        The basis maps of shape ``(n_verts, n_maps_a)``.
+    data_b : array-like
+        The target maps of shape ``(n_verts, n_maps_b)``.
+    mass : array-like
+        The mass matrix, of shape ``(n_verts, n_verts)``.
+
+    Returns
+    -------
+    np.ndarray
+        The solution to the linear system, of shape ``(n_maps_a, n_maps_b)``.
+    """
+    mass = _process_mass_matrix(mass, data_a.shape[0])
+
+    if data_a.ndim == 1:
+        data_a = data_a[:, None]
+    if data_b.ndim == 1:
+        data_b = data_b[:, None]
+
+    # Optimise splu for symmetry
+    sym_args = ('MMD_AT_PLUS_A', 0.0, None, None, {'SymmetricMode': True})
+
+    if data_a.shape[0] == data_a.shape[1]:
+        # square system, use mass and LU decomposition directly to preserve conditioning
+        chol = _CholeskyFactor(mass)
+        lhs = chol.multiply(data_a, transpose=True)
+        rhs = chol.multiply(data_b, transpose=True)
+
+        if not _is_symmetric(lhs):
+            sym_args = ()
+    else:
+        # rectangular system cannot be handled by splu(), so use normal equations. this squares the
+        # condition number but seems fine for sparse overdetermined systems.
+        data_aT_mass = data_a.T @ mass
+        lhs = data_aT_mass @ data_a
+        rhs = data_aT_mass @ data_b
+
+    return splu(lhs.tocsc(), *sym_args).solve(rhs)
 
 def parcellate(
     data: csc_matrix | NDArray[np.floating],
@@ -720,7 +743,7 @@ def parcellate(
     method: Literal['mean', 'sum'] = 'mean'
 ) -> csc_matrix | NDArray[np.floating]:
     """
-    Area-weighted parcellation of each brain map.
+    Mass-weighted parcellation of each brain map.
 
     Parameters
     ----------
@@ -728,14 +751,14 @@ def parcellate(
         The spatial maps, of shape ``(n_verts, n_maps)``.
     parcellation : array-like
         The parcellation map, of shape ``(n_verts,)``, where each value is an integer representing
-        the parcel ID for the corresponding vertex. Values of -1 are treated as medial wall and 
-        ignored in the parcellation.
+        the parcel ID for the corresponding vertex. Negative values are treated as outside the mask
+        (e.g., medial wall) and are ignored in the parcellation.
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
     method : {'mean', 'sum'}, optional
         The method for aggregating vertex values within each parcel. If ``'mean'``, the function
-        computes the area-weighted mean of each parcel. If ``'sum'``, the function computes the
-        area-weighted sum of each parcel. Default is ``'mean'``.
+        computes the mass-weighted mean of each parcel. If ``'sum'``, the function computes the
+        mass-weighted sum of each parcel. Default is ``'mean'``.
 
     Returns
     -------
@@ -755,16 +778,17 @@ def parcellate(
     if method not in ('mean', 'sum'):
         raise ValueError(f"method must be 'mean' or 'sum'; got {method}.")
 
-    # Construct p = sparse parcellation matrix as (n_verts, n_parcels)
+    mass = _process_mass_matrix(mass, data.shape[0])
     parc_mat = _process_parcellation_matrix(parcellation)
 
-    # output = p.T @ mass @ data                    if method == 'sum'; or 
-    # output = p.T @ mass @ data / (p.T @ mass @ 1) if method == 'mean'
-    parc_mass = _dot_nd(parc_mat, mass)
-    if method == 'mean':
-        parc_mass /= parc_mass.sum(axis=1) 
+    # Parcellate data u via parcellation matrix P and mass matrix M:
+    if method == 'sum':
+        # x = PᵀMu
+        return gramw(parc_mat, data, mass=mass)
 
-    return _multiply_nd(parc_mass, data)
+    # method == 'mean'
+    # x = (PᵀMP)⁻¹PᵀMu (least-squares minimiser for Px ≈ u)
+    return _lstsqw_sparse(parc_mat, data, mass=mass)[:, (0 if data.ndim == 1 else slice(None))]
 
 def sigmoid_rescale(
     data: NDArray[np.floating],
@@ -811,71 +835,86 @@ def sigmoid_rescale(
     """
     return lower + (upper - lower) / (1 + np.exp(-steepness * (data - center)))
 
-def _mult_by_cholesky(
-    data: NDArray[np.floating],
-    matrix: csc_matrix | NDArray[np.floating],
-    transpose: bool = False,
-) -> NDArray[np.floating]:
+class _CholeskyFactor:
     """
-    Multiplies ``data`` by a Cholesky-derived square-root factor of the symmetric positive-definite
-    ``matrix`` (A), or by its transpose. For a non-diagonal matrix, a fill-reducing permutation P is
-    applied first. The permuted matrix is factorized as
+    Computes a Cholesky-derived square-root factor of a sparse symmetric positive definite
+    ``matrix`` (A). For a non-diagonal matrix, a fill-reducing permutation P is applied first. The
+    permuted matrix is factorized as
 
-        P A Pᵀ = L Lᵀ,
+        PAPᵀ = LLᵀ,
 
-    where L is triangular. The factor applied in the original ordering is
+    where L is lower triangular. The factor applied in the original ordering is given by
 
-        F = Pᵀ L P,
+        F = PᵀLP,
 
-    so that A = F Fᵀ. Consequently, ``transpose=False`` applies F and ``transpose=True`` applies Fᵀ.
-    F is generally not triangular because of the permutation. For a diagonal matrix, F = Fᵀ =
-    sqrt(A), applied element-wise.
+    such that A = FFᵀ. Due to permutation, F is generally not triangular. If A is diagonal, L = Lᵀ =
+    F = Fᵀ = √A (element-wise; P = I).
 
     Parameters
     ----------
-    data : array-like
-        The spatial maps, of shape ``(n_verts, n_maps)``.
-    matrix : csc_matrix or ndarray
-        The symmetric positive-definite matrix, of shape ``(n_verts, n_verts)``.
-    transpose : bool, optional
-        If ``True``, applies the transposed factor Fᵀ. Default is ``False``.
-
-    Returns
-    -------
-    np.ndarray
-        The transformed spatial maps, of shape ``(n_verts, n_maps)``.
+    matrix : spmatrix
+        The symmetric positive definite matrix, of shape ``(n_verts, n_verts)``.
     """
+    def __init__(self, matrix: spmatrix):
+        self.is_diag = matrix.nnz == np.count_nonzero(matrix.diagonal())
 
-    # Diagonal matrix: F = Fᵀ = √A
-    diag = matrix.diagonal()
-    if matrix.nnz == np.count_nonzero(diag):
-        return data * np.sqrt(diag)[:, None]
+        if not self.is_diag:
+            # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ) and force
+            # diagonal pivots such that PAPᵀ = L_lu U_lu = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ
+            lu = splu(
+                matrix,
+                permc_spec="MMD_AT_PLUS_A",
+                diag_pivot_thresh=0,
+                options={"SymmetricMode": True},
+            )
+            self.U = lu.U
+            self.perm_c = lu.perm_c
 
-    # Let SuperLU choose a fill-reducing symmetric ordering (min degree on A+Aᵀ), and force
-    # diagonal pivots: PAPᵀ = L_lu U = L_lu D L_luᵀ = (Uᵀ/√D)(Uᵀ/√D)ᵀ = LLᵀ.
-    lu = splu(
-        matrix,
-        permc_spec="MMD_AT_PLUS_A",
-        diag_pivot_thresh=0,
-        options={"SymmetricMode": True},
-    )
+        self.sqrt_diag = np.sqrt((matrix if self.is_diag else lu.U).diagonal())[:, None]
 
-    # Extract factors and permutation
-    U = lu.U
-    D = U.diagonal()
-    sqrt_D = np.sqrt(D)[:, None]
-    perm = lu.perm_c
+    def multiply(
+        self,
+        data: NDArray[np.floating] | spmatrix,
+        transpose: bool = False,
+    ) -> NDArray[np.floating] | spmatrix:
+        """
+        Multiplies the input data by the Cholesky-derived factor F or its transpose Fᵀ.
 
-    # Permute and scale data
-    data_perm = np.empty_like(data)
-    data_perm[perm] = data
+        Parameters
+        ----------
+        data : array-like
+            The spatial maps, of shape ``(n_verts, n_maps)``.
+        transpose : bool, optional
+            If ``True``, multiplies by Fᵀ instead of F. Default is ``False``.
 
-    if transpose:
-        # Lᵀ = U/√D
-        data_perm_scaled = (U @ data_perm) / sqrt_D
-    else:
-        # L = Uᵀ/√D
-        data_perm_scaled = U.T @ (data_perm / sqrt_D)
+        Returns
+        -------
+        np.ndarray or scipy.sparse.spmatrix
+            The result of the multiplication, of shape ``(n_verts, n_maps)``.
+        """
+        if issparse(data):
+            if self.is_diag:
+                # F = Fᵀ = √A
+                return data.multiply(self.sqrt_diag)
 
-    # Reapply permutation to return to original order
-    return data_perm_scaled[perm]
+            # Permute rows of data according to match matrix ordering (CSR for efficiency)
+            data_perm = data.tocsr()[np.argsort(self.perm_c)]
+
+            # Scale data by factor
+            data_perm_scaled = ((self.U @ data_perm).multiply(1 / self.sqrt_diag) if transpose
+                                else self.U.T @ (data_perm.multiply(1 / self.sqrt_diag)))
+
+            # Reverse permutation and return to original spmatrix type
+            return data.__class__(data_perm_scaled.tocsr()[self.perm_c], copy=False)
+
+        if self.is_diag:
+            # F = Fᵀ = √A
+            return data * self.sqrt_diag
+
+        # Permute rows of data according to match matrix ordering
+        data_perm = np.empty_like(data)
+        data_perm[self.perm_c] = data
+
+        # Scale data by factor and reverse permutation
+        return ((self.U @ data_perm) / self.sqrt_diag if transpose
+                else self.U.T @ (data_perm / self.sqrt_diag))[self.perm_c]

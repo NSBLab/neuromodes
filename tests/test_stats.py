@@ -1,14 +1,15 @@
 import numpy as np
 import pytest
 from scipy import sparse
-from scipy.sparse import issparse
+from scipy.sparse import diags, issparse
 from scipy.spatial.distance import cdist, pdist
 from scipy.stats import zscore
 
 from neuromodes import EigenSolver
 from neuromodes.io import fetch_example_surf
 from neuromodes.stats import (
-    _mult_by_cholesky,
+    _CholeskyFactor,
+    _lstsqw_sparse,
     _pad_dims_right,
     cdistw,
     covw,
@@ -20,7 +21,6 @@ from neuromodes.stats import (
     parcellate,
     pdistw,
     sigmoid_rescale,
-    solvew,
     stdw,
     varw,
     vecnormw,
@@ -168,151 +168,149 @@ def random_2d():
     """Generate random data for testing."""
     n_verts = 100
     n_maps = 3
+    sparsity = 0.1
     rng = np.random.default_rng()
 
     X = rng.random(size=(n_verts, n_maps))
     Y = rng.random(size=(n_verts, n_maps))
 
-    eye = sparse.eye(n_verts)  # identity mass for testing
-    lumped = sparse.diags(rng.random(size=n_verts), dtype=np.float64)
+    # identity mass
+    eye = sparse.eye(n_verts)
 
-    return X, Y, eye, lumped
+    # random SPD mass
+    upper = sparse.random(
+        n_verts, n_verts, density=sparsity / 2, data_rvs=rng.random,
+        format='csc'
+    )
+    matrix = upper + upper.T
+    diagonal = np.asarray(np.abs(matrix).sum(axis=1)).ravel() + 1
+    spd = matrix + sparse.diags(diagonal, format='csc')
+
+    return X, Y, eye, spd
 
 class TestEye2D:
     def test_gramw_eye(self, random_2d):
-        X, Y, eye, noneye = random_2d
+        X, Y, eye, spd = random_2d
         gram_w = gramw(X, Y, mass=eye)
         gram_u = X.T @ Y
         assert np.allclose(gram_w, gram_u), "Gram matrix with identity mass should be the same " \
                                             "as unweighted Gram matrix."
-        gram_wn = gramw(X, Y, mass=noneye)
+        gram_wn = gramw(X, Y, mass=spd)
         assert not np.allclose(gram_wn, gram_w), "Gram matrix with non-identity mass should not " \
                                                  "be the same " \
 
     def test_dotw_eye(self, random_2d):
-        X, Y, eye, noneye = random_2d
+        X, Y, eye, spd = random_2d
         dot_w = dotw(X, Y, mass=eye)
         dot_u = np.einsum('ij,ij->j', X, Y)
         assert np.allclose(dot_w, dot_u), "Dot product with identity mass should be the same as " \
                                           "unweighted dot product."
         
-        dot_wn = dotw(X, Y, mass=noneye)
+        dot_wn = dotw(X, Y, mass=spd)
         assert not np.allclose(dot_wn, dot_w), "Dot product with non-identity mass should not " \
                                                "be the same as unweighted dot product."
     def test_ssqw_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         ssq_w = dotw(X, mass=eye)
         ssq_u = np.sum(X**2, axis=0)
         assert np.allclose(ssq_w, ssq_u), "Sum of squares with identity mass should be the same " \
                                           "as unweighted sum of squares."
         
-        ssq_wn = dotw(X, mass=noneye)
+        ssq_wn = dotw(X, mass=spd)
         assert not np.allclose(ssq_wn, ssq_w), "Sum of squares with non-identity mass should not " \
                                                "be the same as unweighted sum of squares."
         
     def test_meanw_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         mean_w = meanw(X, mass=eye)
         mean_u = np.mean(X, axis=0)
         assert np.allclose(mean_w, mean_u), "Mean with identity mass should be the same as " \
                                             "unweighted mean."
         
-        mean_wn = meanw(X, mass=noneye)
+        mean_wn = meanw(X, mass=spd)
         assert not np.allclose(mean_wn, mean_w), "Mean with non-identity mass should not be the " \
                                                  "same as unweighted mean."
         
     def test_varw_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         var_w = varw(X, mass=eye)
         var_u = np.var(X, axis=0, ddof=0)
         assert np.allclose(var_w, var_u), "Variance with identity mass should be the same as " \
                                           "unweighted variance."
         
-        var_wn = varw(X, mass=noneye)
+        var_wn = varw(X, mass=spd)
         assert not np.allclose(var_wn, var_w), "Variance with non-identity mass should not be " \
                                                "the same as unweighted variance."
         
     def test_stdw_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         std_w = stdw(X, mass=eye)
         std_u = np.std(X, axis=0)
         assert np.allclose(std_w, std_u), "Standard deviation with identity mass should be the " \
                                           "same as unweighted standard deviation."
         
-        std_wn = stdw(X, mass=noneye)
+        std_wn = stdw(X, mass=spd)
         assert not np.allclose(std_wn, std_w), "Standard deviation with non-identity mass should " \
                                                "not be the same as unweighted standard deviation."
         
     def test_zscorew_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         zscore_w = zscorew(X, mass=eye)
         zscore_u = zscore(X)
         assert np.allclose(zscore_w, zscore_u), "Z-score with identity mass should be the same " \
                                                 "as unweighted z-score."
         
-        zscore_wn = zscorew(X, mass=noneye)
+        zscore_wn = zscorew(X, mass=spd)
         assert not np.allclose(zscore_wn, zscore_w), "Z-score with non-identity mass should not " \
                                                      "be the same as unweighted z-score."
 
     def test_covw_eye(self, random_2d):
-        X, Y, eye, noneye = random_2d
+        X, Y, eye, spd = random_2d
         cov_w = covw(X, Y, mass=eye)
         cov_u = np.cov(X, Y, rowvar=False, bias=True)[:X.shape[1], X.shape[1]:]
         assert np.allclose(cov_w, cov_u), "Covariance with identity mass should be the same as " \
                                           "unweighted covariance (without Bessel correction)."
         
-        cov_wn = covw(X, Y, mass=noneye)
+        cov_wn = covw(X, Y, mass=spd)
         assert not np.allclose(cov_wn, cov_w), "Covariance with non-identity mass should not be " \
                                                "the same as unweighted covariance."
 
     def test_vecnormw_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         norm_w = vecnormw(X, mass=eye)
         norm_u = np.linalg.norm(X, axis=0)
         assert np.allclose(norm_w, norm_u), "Vector norm with identity mass should be the same " \
                                             "as unweighted vector norm."
         
-        norm_wn = vecnormw(X, mass=noneye)
+        norm_wn = vecnormw(X, mass=spd)
         assert not np.allclose(norm_wn, norm_w), "Vector norm with non-identity mass should not " \
                                                  "be the same as unweighted vector norm."
 
     def test_demeanw_eye(self, random_2d):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         demean_w = demeanw(X, mass=eye)
         demean_u = X - np.mean(X, axis=0)
         assert np.allclose(demean_w, demean_u), "Demean with identity mass should be the same as " \
                                                 "unweighted demean."
         
-        demean_wn = demeanw(X, mass=noneye)
+        demean_wn = demeanw(X, mass=spd)
         assert not np.allclose(demean_wn, demean_w), "Demean with non-identity mass should not " \
                                                      "be the same as unweighted demean."
         
     def test_lstsqw_eye(self, random_2d):
-        X, Y, eye, noneye = random_2d
+        X, Y, eye, spd = random_2d
         lstsq_w = lstsqw(X, Y, mass=eye)[0]
         lstsq_u = np.linalg.lstsq(X, Y, rcond=None)[0]
         assert np.allclose(lstsq_w, lstsq_u), "Least squares with identity mass should be the " \
                                               "same as unweighted least squares."
         
-        lstsq_wn = lstsqw(X, Y, mass=noneye)[0]
+        lstsq_wn = lstsqw(X, Y, mass=spd)[0]
         assert not np.allclose(lstsq_wn, lstsq_w), "Least squares with non-identity mass should " \
                                                    "not be the same as unweighted least squares."
 
-    def test_solvew_eye(self, random_2d):
-        X, Y, eye, noneye = random_2d
-
-        solve_w = solvew(X, Y, mass=eye)
-        solve_u = np.linalg.solve(X.T @ X, X.T @ Y)
-        assert np.allclose(solve_w, solve_u), "Solve with identity mass should be the same as " \
-                                              "unweighted solve."
-
-        solve_wn = solvew(X, Y, mass=noneye)
-        assert not np.allclose(solve_wn, solve_w), "Solve with non-identity mass should not be " \
-                                                   "the same as unweighted solve."
-
     @pytest.mark.parametrize("metric", ['euclidean', 'sqeuclidean', 'cosine', 'correlation'])
     def test_cdistw_eye(self, random_2d, metric):
-        X, Y, eye, noneye = random_2d
+        X, Y, eye, spd = random_2d
         
         cdist_w = cdistw(X, Y, mass=eye, metric=metric)
         cdist_u = cdist(X.T, Y.T, metric=metric)
@@ -320,7 +318,7 @@ class TestEye2D:
                                                 "be the same as unweighted pairwise distances " \
                                                 f"for metric '{metric}'."
         
-        cdist_wn = cdistw(X, Y, mass=noneye, metric=metric)
+        cdist_wn = cdistw(X, Y, mass=spd, metric=metric)
         assert not np.allclose(cdist_wn, cdist_w), (
             "Pairwise distances with non-identity mass should not be the same as unweighted "
             f"pairwise distances for metric '{metric}'."
@@ -328,7 +326,7 @@ class TestEye2D:
 
     @pytest.mark.parametrize("metric", ['euclidean', 'sqeuclidean', 'cosine', 'correlation'])
     def test_pdistw_eye(self, random_2d, metric):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
 
         pdist_w = pdistw(X, mass=eye, metric=metric)
         pdist_u = pdist(X.T, metric=metric)
@@ -336,7 +334,7 @@ class TestEye2D:
                                                 "be the same as unweighted pairwise distances " \
                                                 f"for metric '{metric}'."
         
-        pdist_wn = pdistw(X, mass=noneye, metric=metric)
+        pdist_wn = pdistw(X, mass=spd, metric=metric)
         assert not np.allclose(pdist_wn, pdist_w), (
             "Pairwise distances with non-identity mass should not be the same as unweighted "
             f"pairwise distances for metric '{metric}'."
@@ -422,16 +420,6 @@ class TestEye1D:
         lstsq_w = lstsqw(x_1d[:, np.newaxis], y_1d[:, np.newaxis], mass=eye)[0]
         lstsq_u = np.linalg.lstsq(x_1d[:, np.newaxis], y_1d[:, np.newaxis], rcond=None)[0]
         assert np.allclose(lstsq_w, lstsq_u), "Lstsqw with 1D input should match unweighted lstsq."
-    
-    def test_solvew_1d(self, random_2d):
-        X, Y, eye, _ = random_2d
-        x_1d = X[:, 0]
-        y_1d = Y[:, 0]
-        # solvew expects 2D, so reshape 1D to (n, 1)
-        solve_w = solvew(x_1d[:, np.newaxis], y_1d[:, np.newaxis], mass=eye)
-        solve_u = np.linalg.solve(x_1d[:, np.newaxis].T @ x_1d[:, np.newaxis],
-                                  x_1d[:, np.newaxis].T @ y_1d[:, np.newaxis])
-        assert np.allclose(solve_w, solve_u), "Solvew with 1D input should match unweighted solve."
 
     @pytest.mark.parametrize("metric", ['euclidean', 'sqeuclidean', 'cosine', 'correlation'])
     def test_cdistw_1d(self, random_2d, metric):
@@ -452,68 +440,83 @@ class TestEye1D:
         assert pdist_w.shape == (), "Pairwise distances of a single 1D vector should be empty." 
 
 class TestLumped2D: 
-    def test_gramw_noneye(self, random_2d):
-        X, Y, _, noneye = random_2d
-        gram_w = gramw(X, Y, mass=noneye)
-        gram_u = X.T @ (noneye @ Y)
+    def test_gramw_spd(self, random_2d):
+        X, Y, _, spd = random_2d
+        gram_w = gramw(X, Y, mass=spd)
+        gram_u = X.T @ (spd @ Y)
         np.testing.assert_allclose(gram_w, gram_u)
 
     @pytest.mark.parametrize('keepdims', [True, False])
-    def test_dotw_noneye(self, random_2d, keepdims):
-        X, Y, _, noneye = random_2d
-        dot_w = dotw(X, Y, mass=noneye, keepdims=keepdims)
-        dot_u = np.einsum('ij,ij->j', X, noneye @ Y)
+    def test_dotw_spd(self, random_2d, keepdims):
+        X, Y, _, spd = random_2d
+        dot_w = dotw(X, Y, mass=spd, keepdims=keepdims)
+        dot_u = np.einsum('ij,ij->j', X, spd @ Y)
         if keepdims:
             dot_u = np.expand_dims(dot_u, axis=0)
         np.testing.assert_allclose(dot_w, dot_u)
 
     @pytest.mark.parametrize('keepdims', [True, False])
-    def test_ssqw_noneye(self, random_2d, keepdims):
-        X, _, _, noneye = random_2d
-        ssq_w = dotw(X, mass=noneye, keepdims=keepdims)
-        ssq_u = np.sum(X * (noneye @ X), axis=0, keepdims=keepdims)
+    def test_ssqw_spd(self, random_2d, keepdims):
+        X, _, _, spd = random_2d
+        ssq_w = dotw(X, mass=spd, keepdims=keepdims)
+        ssq_u = np.sum(X * (spd @ X), axis=0, keepdims=keepdims)
         np.testing.assert_allclose(ssq_w, ssq_u)
 
     @pytest.mark.parametrize('keepdims', [True, False])
-    def test_meanw_noneye(self, random_2d, keepdims):
-        X, _, _, noneye = random_2d
-        mean_w = meanw(X, mass=noneye, keepdims=keepdims)
-        mean_u = np.average(X, weights=noneye.diagonal(), axis=0, keepdims=keepdims)
+    def test_meanw_spd(self, random_2d, keepdims):
+        X, _, _, spd = random_2d
+        spd_lumped = diags(spd.sum(axis=1).A1)
+
+        mean_w = meanw(X, mass=spd_lumped, keepdims=keepdims)
+        mean_u = np.average(X, weights=spd_lumped.diagonal(), axis=0, keepdims=keepdims)
         np.testing.assert_allclose(mean_w, mean_u)
 
-    def test_demeanw_noneye(self, random_2d):
-        X, _, _, noneye = random_2d
-        demean_w = demeanw(X, mass=noneye)
-        demean_u = X - np.average(X, weights=noneye.diagonal(), axis=0, keepdims=True)
+    def test_demeanw_spd(self, random_2d):
+        X, _, _, spd = random_2d
+        spd_lumped = diags(spd.sum(axis=1).A1)
+
+        demean_w = demeanw(X, mass=spd_lumped)
+        demean_u = X - np.average(X, weights=spd_lumped.diagonal(), axis=0, keepdims=True)
         np.testing.assert_allclose(demean_w, demean_u)
 
     @pytest.mark.parametrize('keepdims', [True, False])
-    def test_varw_noneye(self, random_2d, keepdims):
-        X, _, _, noneye = random_2d
-        var_w = varw(X, mass=noneye, keepdims=keepdims)
-        mean_u = np.average(X, weights=noneye.diagonal(), axis=0, keepdims=True)
-        var_u = np.average((X - mean_u) ** 2, weights=noneye.diagonal(), axis=0, keepdims=keepdims)
+    def test_varw_spd(self, random_2d, keepdims):
+        X, _, _, spd = random_2d
+        spd_lumped = diags(spd.sum(axis=1).A1)
+
+        var_w = varw(X, mass=spd_lumped, keepdims=keepdims)
+        mean_u = np.average(X, weights=spd_lumped.diagonal(), axis=0, keepdims=True)
+        var_u = np.average(
+            (X - mean_u) ** 2,
+            weights=spd_lumped.diagonal(),
+            axis=0,
+            keepdims=keepdims
+            )
         np.testing.assert_allclose(var_w, var_u)
 
     @pytest.mark.parametrize('keepdims', [True, False])
-    def test_stdw_noneye(self, random_2d, keepdims):
-        X, _, _, noneye = random_2d
-        std_w = stdw(X, mass=noneye, keepdims=keepdims)
-        std_u = np.sqrt(varw(X, mass=noneye, keepdims=keepdims))
+    def test_stdw_spd(self, random_2d, keepdims):
+        X, _, _, spd = random_2d
+        std_w = stdw(X, mass=spd, keepdims=keepdims)
+        std_u = np.sqrt(varw(X, mass=spd, keepdims=keepdims))
         np.testing.assert_allclose(std_w, std_u)
 
     @pytest.mark.parametrize('metric', ['euclidean', 'sqeuclidean', 'cosine', 'correlation'])
-    def test_cdistw_noneye(self, random_2d, metric):
-        X, Y, _, noneye = random_2d
-        cdist_w = cdistw(X, Y, mass=noneye, metric=metric)
-        cdist_u = cdist(X.T, Y.T, metric=metric, w=noneye.diagonal())
+    def test_cdistw_spd(self, random_2d, metric):
+        X, Y, _, spd = random_2d
+        spd_lumped = diags(spd.sum(axis=1).A1)
+
+        cdist_w = cdistw(X, Y, mass=spd_lumped, metric=metric)
+        cdist_u = cdist(X.T, Y.T, metric=metric, w=spd_lumped.diagonal())
         np.testing.assert_allclose(cdist_w, cdist_u)
 
     @pytest.mark.parametrize('metric', ['euclidean', 'sqeuclidean', 'cosine', 'correlation'])
-    def test_pdistw_noneye(self, random_2d, metric):
-        X, _, _, noneye = random_2d
-        cdist_w = pdistw(X, mass=noneye, metric=metric)
-        cdist_u = pdist(X.T, metric=metric, w=noneye.diagonal())
+    def test_pdistw_spd(self, random_2d, metric):
+        X, _, _, spd = random_2d
+        spd_lumped = diags(spd.sum(axis=1).A1)
+
+        cdist_w = pdistw(X, mass=spd_lumped, metric=metric)
+        cdist_u = pdist(X.T, metric=metric, w=spd_lumped.diagonal())
         np.testing.assert_allclose(cdist_w, cdist_u)
     
 @pytest.fixture(scope='module')
@@ -699,22 +702,24 @@ class TestParcellate:
         assert parc_result.shape[0] == 3, "Result should have 3 parcels."
     
     def test_parcellate_nonidentity_mass(self, random_2d, parcellation):
-        X, _, eye, noneye = random_2d
+        X, _, eye, spd = random_2d
         
         parc_eye = parcellate(X, parcellation, mass=eye, method='mean')
-        parc_noneye = parcellate(X, parcellation, mass=noneye, method='mean')
+        parc_spd = parcellate(X, parcellation, mass=spd, method='mean')
         
         # Non-identity mass should produce different results
-        assert not np.allclose(parc_eye, parc_noneye), \
+        assert not np.allclose(parc_eye, parc_spd), \
             "Parcellate with non-identity mass should produce different results."
 
     def test_parcellate_2d_lumped(self, random_2d, parcellation):
-        X, _, _, noneye = random_2d
+        X, _, _, spd = random_2d
+        spd_lumped = diags(spd.sum(axis=1).A1)
+
         out = np.empty((max(parcellation)+1, X.shape[1]), dtype=X.dtype)
         for i in range(max(parcellation)+1):
             mask = parcellation == i
-            out[i] = np.average(X[mask], weights=noneye.diagonal()[mask], axis=0)
-        np.testing.assert_allclose(out, parcellate(X, parcellation, mass=noneye, method='mean'))
+            out[i] = np.average(X[mask], weights=spd_lumped.diagonal()[mask], axis=0)
+        np.testing.assert_allclose(out, parcellate(X, parcellation, mass=spd_lumped, method='mean'))
     
     def test_parcellate_invalid_method(self, random_2d, parcellation):
         X, _, eye, _ = random_2d
@@ -742,25 +747,26 @@ def test_mult_by_cholesky(solver):
     maps_M = solver.mass @ maps
 
     # mass-weight maps via Cholesky
-    maps_LT = _mult_by_cholesky(maps, solver.mass, transpose=True)
-    maps_LLT = _mult_by_cholesky(maps_LT, solver.mass, transpose=False)
+    chol = _CholeskyFactor(solver.mass)
+    maps_LT = chol.multiply(maps, transpose=True)
+    maps_LLT = chol.multiply(maps_LT, transpose=False)
 
     assert np.allclose(maps_LLT, maps_M, atol=1e-20), \
         "Mult by Cholesky should satisfy L @ L.T @ maps = mass @ maps"
 
     # verify that consistent mass != L^T L
-    maps_L = _mult_by_cholesky(maps, solver.mass, transpose=False)
-    maps_LTL = _mult_by_cholesky(maps_L, solver.mass, transpose=True)
+    maps_L = chol.multiply(maps, transpose=False)
+    maps_LTL = chol.multiply(maps_L, transpose=True)
 
     assert not np.allclose(maps_LTL, maps_M, atol=1e-3), \
         "Mult by Cholesky should not satisfy L.T @ L @ maps = mass @ maps for consistent mass"
 
     # use lumped mass
-    solver.compute_lbo(lump=True)
-    maps_M_l = solver.mass @ maps
-    maps_LTL_l = _mult_by_cholesky(
-        _mult_by_cholesky(maps, solver.mass, transpose=False),
-        solver.mass,
+    mass_lumped = sparse.diags(solver.mass.sum(axis=0).A1, format='csc')
+    chol_lumped = _CholeskyFactor(mass_lumped)
+    maps_M_l = mass_lumped @ maps
+    maps_LTL_l = chol_lumped.multiply(
+        chol_lumped.multiply(maps, transpose=False),
         transpose=True
         )
 
@@ -768,11 +774,22 @@ def test_mult_by_cholesky(solver):
     assert np.allclose(maps_LTL_l, maps_M_l, atol=1e-20), \
         "Mult by Cholesky should satisfy L.T @ L @ maps = mass @ maps for lumped mass"
 
+def test_mult_by_cholesky_sparse(solver):
+    maps = sparse.random(
+        solver.n_verts, 3, density=0.01,
+        random_state=0, format='csc'
+    )
+    chol = _CholeskyFactor(solver.mass)
+
+    for transpose in [True, False]:
+        transformed_sparse = chol.multiply(maps, transpose=transpose)
+        transformed_dense = chol.multiply(maps.toarray(), transpose=transpose)
+
+        assert sparse.issparse(transformed_sparse)
+        assert np.allclose(transformed_sparse.toarray(), transformed_dense)
+
 def test_lstsqw_consistent_mass(solver):
     n_maps = 3
-    # ensure that the solver has consistent mass
-    solver.compute_lbo(lump=False)
-
     # generate random maps
     maps = np.random.default_rng(0).standard_normal(size=(solver.n_verts, n_maps))
 
@@ -787,17 +804,60 @@ def test_lstsqw_consistent_mass(solver):
     rhs = maps.T @ solver.mass @ targets
 
     assert np.allclose(lhs, rhs, atol=1e-20), \
-        "Lstsqw with consistent mass should solve the normal equations: a.T @ mass @ a @ x = a.T @ mass @ b"
+        "lstsqw() solution does not satisfy normal equation: a.T @ mass @ a @ x = a.T @ mass @ b"
 
     # check that coeffs differs when mass is lumped
-    solver.compute_lbo(lump=True)
-    coeffs_lumped = lstsqw(maps, targets, mass=solver.mass)[0]
+    mass_lumped = sparse.diags(solver.mass.sum(axis=0).A1, format='csc')
+    coeffs_lumped = lstsqw(maps, targets, mass=mass_lumped)[0]
     assert not np.allclose(coeffs, coeffs_lumped, atol=1e-3), \
-        "Lstsqw with lumped mass should produce different coefficients than consistent mass."
+        "lstsqw() with lumped mass should produce different coefficients than consistent mass."
+
+def test_lstsqw_sparse_normal_eqs(solver):
+    rng = np.random.default_rng(0)
+    basis = sparse.random(solver.n_verts, 3, density=0.01, random_state=rng, format='csc')
+    targets = rng.standard_normal((solver.n_verts, 5))
+
+    dense_result = lstsqw(basis.toarray(), targets, mass=solver.mass)[0]
+    sparse_result = _lstsqw_sparse(basis, targets, mass=solver.mass)
+
+    for dense_value, sparse_value in zip(dense_result, sparse_result):
+        assert np.allclose(dense_value, sparse_value)
+
+def test_lstsqw_sparse_square(random_2d):
+    _, Y, _, spd = random_2d
+    rng = np.random.default_rng(0)
+    n_verts = Y.shape[0]
+    sparsity = 0.1
+    matrix = sparse.random(
+        n_verts, n_verts, density=sparsity, data_rvs=rng.random,
+        format='csc'
+    )
+
+    dense_result = lstsqw(matrix.toarray(), Y, mass=spd)[0]
+    sparse_result = _lstsqw_sparse(matrix, Y, mass=spd)
+
+    for dense_value, sparse_value in zip(dense_result, sparse_result):
+        assert np.allclose(dense_value, sparse_value)
+
+def test_lstsqw_sparse_symmetric(random_2d):
+    _, Y, _, spd = random_2d
+    rng = np.random.default_rng(0)
+    n_verts = Y.shape[0]
+    sparsity = 0.1
+    upper = sparse.random(
+        n_verts, n_verts, density=sparsity / 2, data_rvs=rng.random,
+        format='csc'
+    )
+    matrix = upper + upper.T
+
+    dense_result = lstsqw(matrix.toarray(), Y, mass=spd)[0]
+    sparse_result = _lstsqw_sparse(matrix, Y, mass=spd)
+
+    for dense_value, sparse_value in zip(dense_result, sparse_result):
+        assert np.allclose(dense_value, sparse_value)
 
 def test_mult_by_cholesky_non_spd():
     # create a symmetric indefinite scipy csc matrix
     A = sparse.csc_matrix([[1, 2], [2, 1]])
-    data = np.random.default_rng(0).standard_normal(size=(2, 3))
     with pytest.warns(RuntimeWarning, match="invalid value encountered in sqrt"):
-        _mult_by_cholesky(data, A)
+        _ = _CholeskyFactor(A)
