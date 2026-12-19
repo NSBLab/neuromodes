@@ -9,22 +9,28 @@ from warnings import warn
 
 import numpy as np
 
-from neuromodes.eigen import EigenData
+from neuromodes.stats import _dot_nd, _multiply_nd
+from neuromodes.validation import (
+    _check_n_modes,
+    _check_n_verts,
+    _process_mass_matrix,
+    _process_mode_ids,
+)
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
-    from scipy.sparse import spmatrix
+    from scipy.sparse import csc_matrix
 
-    from neuromodes.eigen import _CheckKind
+    from neuromodes.validation import ModeCountInput, ModeIdInput
 
 def compute_gem(
     emodes: NDArray[np.floating],
     evals: NDArray[np.floating],
-    mass: spmatrix | NDArray[np.floating] | None = None,
     r: float = 9.53,
-    k: int = 108,
-    weighted_pinv: bool = True,
-    checks: _CheckKind = 'shape'
+    mass: csc_matrix | None = None,
+    mode_counts: ModeCountInput | None = None,
+    mode_ids: ModeIdInput | None = None,
+    weighted_pinv: bool = True
 ) -> NDArray[np.floating]:
     """
     Generate a model structural connectome using the Geometric Eigenmode Model [1]_.
@@ -38,13 +44,14 @@ def compute_gem(
         The eigenvalues array of shape ``(n_modes,)``.
     r : float, optional
         Spatial scale parameter for the Green's function, in millimeters. Default is ``9.53``.
-    k : int, optional
-        Number of eigenmodes to use. Default is ``108``.
     mass : spmatrix | NDArray[np.floating] | None, optional
         The mass matrix of shape ``(n_verts, n_verts)``. If ``weighted_pinv`` is ``False``, this
         parameter is ignored. If ``None``, the identity matrix is used, corresponding to an
         assumption that the eigenmodes are orthonormal in Euclidean space (equivalent to a uniform
         mesh). Default is ``None``.
+    mode_counts : list[int] | int | None, optional
+        Number of eigenmodes to use. Default is ``None``. To use the optimal results as derived in 
+        [1]_, set ``mode_counts=108``.
     weighted_pinv : bool, optional
         Whether to incorporate mass-weighting when computing the pseudoinverse of eigenmodes (see
         Notes). This accounts for mesh irregularities but differs from the original implementation
@@ -101,38 +108,34 @@ def compute_gem(
         cortical connectomes. BioRxiv. https://doi.org/10.1101/2025.09.17.676944
     """
     # Format / validate arguments
-    if checks is not False:
-        ved = EigenData(emodes=emodes, evals=evals, mass=mass, checks=checks)
-        emodes, evals, mass = ved.emodes, ved.evals, ved.mass
+    if r < 0:
+        raise ValueError("Parameter r must be a non-negative number.")
+    n_verts = _check_n_verts(emodes=emodes, mass=mass)
+    n_modes = _check_n_modes(emodes=emodes, evals=evals)
+    mode_ids, squeeze_output = _process_mode_ids(mode_counts, mode_ids, n_modes)
 
-    r = float(r)
-    n_modes = emodes.shape[1]
-    if r <= 0:
-        raise ValueError("Parameter r must be a positive number.")
-    if k != int(k) or k <= 0 or k > n_modes:
-        raise ValueError(f"Parameter k must be an integer in the range [1, n_modes = {n_modes}].")
+    output_dtype = np.result_type(emodes, evals)
 
-    # Compute pseudoinverse of eigenmodes
-    if weighted_pinv:
-        if mass is None:
-            warn("Mass matrix is None, using identity matrix. This assumes that emodes are "
-                    "orthonormal in Euclidean space (equivalent to a uniform mesh).")
-            pinv_emodes = emodes[:, :k].T
-        else:
-            pinv_emodes = emodes[:, :k].T @ mass
-    else:
-        pinv_emodes = np.linalg.pinv(emodes[:, :k])
+    if weighted_pinv: 
+        mass = _process_mass_matrix(mass, n_verts, dtype=output_dtype)
+    elif mass is not None:
+        warn("Mass matrix provided but weighted_pinv is False; mass will be ignored.", UserWarning)
 
-    # Construct model
-    denom = 1/(1 + evals[:k] * r**2)
-    gem = emodes[:, :k] @ (denom[:, None] * pinv_emodes)
+    # Main
+    out = np.empty((n_verts, n_verts, len(mode_ids)), dtype=output_dtype)
+    filtered_emodes = emodes / (1 + evals * r**2)
+    for j, mids in enumerate(mode_ids): 
+        if weighted_pinv:
+            assert mass is not None # appease pyright
+            c = _dot_nd(emodes[:, mids], mass)
+        else: 
+            c = np.linalg.pinv(emodes[:, mids])
 
-    # Replace diagonal and negative values with zero
-    np.fill_diagonal(gem, 0)
-    gem = np.maximum(gem, 0)
+        curr = _multiply_nd(filtered_emodes[:, mids], c)
+        np.fill_diagonal(curr, 0)
+        curr = np.maximum(curr, 0)
+        curr = (curr + curr.T) / 2
 
-    # Symmetrise (only removes floating point error if weighted_pinv is True)
-    gem = (gem + gem.T) / 2
+        out[:, :, j] = curr / np.max(curr)
 
-    # Normalise
-    return gem / np.max(gem)
+    return out.squeeze(axis=-1) if squeeze_output else out
