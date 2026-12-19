@@ -4,30 +4,33 @@ Module for computing geometric eigenmodes of brain structures from surface and v
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from importlib.metadata import version
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Literal, cast, overload
 from warnings import warn
 
 import h5py
 import numpy as np
-from lapy import Solver
-from scipy.sparse import csc_matrix, isspmatrix_csc
+from lapy import Solver, TetMesh, TriaMesh
+from scipy.sparse import csc_matrix
 
-from neuromodes.io import read_surf, read_vol
-from neuromodes.mesh import check_surf, check_vol, is_vol, mask_mesh
+from neuromodes.io import (
+    _read_csc_from_h5,
+    _read_nparray_from_h5,
+    _write_csc_to_h5,
+    read_surf,
+    read_vol,
+)
+from neuromodes.mesh import check_geometry, is_surf, is_vol, mask_geometry
+from neuromodes.validation import _check_n_verts, _process_mass_matrix
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Any, Literal, TypeAlias
 
-    from lapy import TetMesh, TriaMesh
     from nibabel.gifti.gifti import GiftiImage
     from numpy.random import Generator
     from numpy.typing import NDArray
 
-    from neuromodes.basis import _IntSequenceKind, _SeqSequenceKind
-    _CheckKind: TypeAlias = bool | Literal['maps', 'ortho', 'shape', 'evals']
+    from neuromodes.validation import ModeCountInput, ModeIdInput
 
 class EigenSolver(Solver):
     """
@@ -98,18 +101,15 @@ class EigenSolver(Solver):
             raise TypeError("lump must be True or False.")
 
         # Read in surface or volume mesh
-        geometry = read_vol(geometry) if is_vol(geometry) else read_surf(geometry)
-
-        # Optionally mask
-        if mask is not None:
-            mask = np.asarray(mask, dtype=bool)  # chkfinite in mask_mesh
-            geometry = mask_mesh(geometry, mask)
-        
-        # Validate mesh
-        if is_vol(geometry):
-            check_vol(geometry)
-        else:
-            check_surf(geometry)
+        if is_vol(geometry): 
+            geometry = read_vol(geometry)
+        elif is_surf(geometry):
+            geometry = read_surf(geometry)
+        else: 
+            raise ValueError("geometry must be a surface or volume mesh, or a path to a valid mesh file.")
+        # geometry = read_geometry(geometry)
+        geometry = mask_geometry(geometry, mask)
+        check_geometry(geometry)
 
         # Assign attributes and cache states
         self._geometry = geometry
@@ -120,6 +120,7 @@ class EigenSolver(Solver):
         self._n_modes = None
         self._emodes = None
         self._evals = None
+        self._solve_config = None
 
         # LaPy's init sets self.mass and self.stiffness, so we need our own _initializing attribute
         # to bypass our ban on setting these matrices (see comment on properties below)
@@ -273,9 +274,12 @@ class EigenSolver(Solver):
         if is_vol(self.geometry):
             geom_type = "Volume"
             elem_type = "tetrahedra"
-        else:
+        elif is_surf(self.geometry):
             geom_type = "Surface"
             elem_type = "triangles"
+        else: 
+            geom_type = "Unknown"
+            elem_type = "elements"
 
         # Construct base output string
         str_out = (
@@ -354,7 +358,7 @@ class EigenSolver(Solver):
         set_first_emode: bool = True,
         align_emodes: bool = True,
         sigma: float = -0.01, # EASIEST way is to hard-code this to LaPy default (2026/03)
-        seed: int | Generator | None = 0, 
+        seed: int | Generator | None = None, 
         v0: NDArray[np.floating] | None = None
     ) -> EigenSolver:
         """
@@ -430,20 +434,32 @@ class EigenSolver(Solver):
                 evals[0] = 0.0
 
         if align_emodes:
-            emodes = align_basis(emodes, checks=False)
+            emodes = align_basis(emodes)
 
         # Store results
         self._n_modes = n_modes  # Nicety
         self._evals = evals
         self._emodes = emodes
+        self._solve_config = {
+            "set_first_emode": set_first_emode,
+            "align_emodes": align_emodes,
+            "sigma": sigma,
+            "_is_seed_generator": isinstance(seed, np.random.Generator),
+        }
+        if isinstance(seed, (int, np.integer)):
+            self._solve_config["seed"] = int(seed)
+        if v0 is not None:
+            self._solve_config["v0"] = v0.copy()
         return self
 
-    # TODO P5? users can add their own attrs kwargs and dataset kwargs?
+    # TODO P5 users can add their own attrs kwargs and dataset kwargs?
+    # TODO P5 consider if (more) options need to be considered when writing to HDF5
+    # TODO P1 check if cholmod removed
     def write_h5(
-        self, 
-        path: str | Path, 
+        self,
+        path: str | Path,
         n_modes: int | None = None,
-        mode: Literal['r+', 'w', 'x', 'w-', 'a'] = 'x'
+        mode: Literal["w", "x", "w-"] = "x",
     ) -> None:
         """
         Write the ``EigenSolver`` object to an HDF5 file.
@@ -453,15 +469,20 @@ class EigenSolver(Solver):
         path : str or pathlib.Path
             Path to the output HDF5 file.
         n_modes : int or None, optional
-            The number of eigenmodes and eigenvalues to include in the output. If ``None``, all
-            computed eigenmodes and eigenvalues are included.
-        mode : {'r+', 'w', 'x', 'w-', 'a'}, optional
+            The number of modes to include in the output. If ``None``, all solved modes are
+            included.
+        mode : {'w', 'x', 'w-'}, optional
             The mode in which to open the file. Default is ``'x'`` (exclusive creation).
-        """
-        if n_modes is None: 
-            n_modes = self.n_modes
 
-        # TODO P5 consider if more options need to be considered when writing to HDF5
+        Raises
+        ------
+        ValueError
+            If ``n_modes`` is negative or greater than the number of solved modes.
+        """
+        if n_modes is not None and (n_modes < 0 or n_modes > self.n_modes):
+            raise ValueError("n_modes must be an integer in the range [0, self.n_modes = "
+                             f"{self.n_modes}], or None to save all modes.")
+
         with h5py.File(path, mode) as f:
             f.create_dataset('geometry/vertices', data=self.geometry.v)
             f.create_dataset('geometry/cells', data=self.geometry.t)
@@ -469,27 +490,36 @@ class EigenSolver(Solver):
                 f.create_dataset('mask', data=self.mask)
             if self.hetero is not None:
                 f.create_dataset('hetero', data=self.hetero)
-            f.create_dataset('emodes', data=self.emodes[:, :n_modes])
-            f.create_dataset('evals', data=self.evals[:n_modes])
 
-            if isspmatrix_csc(self.mass):
-                f.create_dataset('mass/indptr', data=self.mass.indptr)
-                f.create_dataset('mass/indices', data=self.mass.indices)
-                f.create_dataset('mass/data', data=self.mass.data)
-            else: 
-                warn("Mass matrix is not a sparse CSC matrix. It will not be saved.")
+            if self._n_modes is not None and n_modes != 0:
+                f.create_dataset('emodes', data=self.emodes[:, :n_modes])
+                f.create_dataset('evals', data=self.evals[:n_modes])
+                f.attrs['n_modes'] = self.n_modes if n_modes is None else n_modes
 
-            if isspmatrix_csc(self.stiffness):
-                f.create_dataset('stiffness/indptr', data=self.stiffness.indptr)
-                f.create_dataset('stiffness/indices', data=self.stiffness.indices)
-                f.create_dataset('stiffness/data', data=self.stiffness.data)
-            else: 
-                warn("Stiffness matrix is not a sparse CSC matrix. It will not be saved.")
+            if self._solve_config is not None:
+                if self._solve_config["_is_seed_generator"]:
+                    # Saving and reading a Generator is not straightforward
+                    # TODO: consider using the generator to reconstruct v0, then save that instead
+                    warn(
+                        "The last solve() call used a numpy.random.Generator as the seed. This "
+                        "will not be saved in the HDF5 file. Consider using an integer seed "
+                        "instead (or setting v0).",
+                        UserWarning
+                        )
+
+                config = f.create_group("solve_config")
+                for key in ("set_first_emode", "align_emodes", "sigma", "seed"):
+                    if key in self._solve_config:
+                        config.attrs[key] = self._solve_config[key]
+                if "v0" in self._solve_config:
+                    config.create_dataset("v0", data=self._solve_config["v0"])
+
+            _write_csc_to_h5(f, "mass", self.mass)
+            _write_csc_to_h5(f, "stiffness", self.stiffness)
 
             f.attrs['lump'] = self.lump
             f.attrs['use_cholmod'] = self.use_cholmod
             f.attrs['n_verts'] = self.n_verts
-            f.attrs['n_modes'] = n_modes
 
             f.attrs['datetime'] = str(np.datetime64('now'))
             f.attrs['neuromodes'] = version('neuromodes')
@@ -497,8 +527,8 @@ class EigenSolver(Solver):
     @classmethod
     def read_h5(
         cls,
-        path: str | Path, 
-        n_modes: int | None = None
+        path: str | Path,
+        n_modes: int | None = None,
     ) -> EigenSolver:
         """
         Read an ``EigenSolver`` object from an HDF5 file.
@@ -507,47 +537,71 @@ class EigenSolver(Solver):
         ----------
         path : str or pathlib.Path
             Path to the input HDF5 file.
+        n_modes : int or None, optional
+            The number of modes to load. If ``None``, all saved modes are loaded.
 
         Returns
         -------
         EigenSolver
             The ``EigenSolver`` instance.
+
+        Raises
+        ------
+        ValueError
+            If ``n_modes`` is negative.
+        ValueError
+            If ``n_modes`` is greater than the number of saved modes in the file.
         """
-        with h5py.File(path, 'r') as f:
-            vertices = f['geometry/vertices'][()]
-            cells = f['geometry/cells'][()]
-            geometry = {'vertices': vertices, 'cells': cells}
-            mask = f['mask'][()] if 'mask' in f else None
+        if n_modes is not None and n_modes < 0:
+            raise ValueError("n_modes must be a non-negative integer or None to load all modes.")
+
+        with h5py.File(path, "r") as f:
+            geometry = {
+                "vertices": _read_nparray_from_h5(f, "geometry/vertices"),
+                "cells": _read_nparray_from_h5(f, "geometry/cells"),
+            }
+            mask = _read_nparray_from_h5(f, "mask") if "mask" in f else None
+
             lump = bool(f.attrs['lump'])
-            hetero = f['hetero'][()] if 'hetero' in f else None
-            n_verts = int(f.attrs['n_verts'])
+            hetero = _read_nparray_from_h5(f, 'hetero') if 'hetero' in f else None
+            use_cholmod = bool(f.attrs['use_cholmod'])
+            n_verts = cast(int, f.attrs['n_verts'])
 
-            n_modes = int(f.attrs['n_modes']) if n_modes is None else n_modes
-
-            emodes = f['emodes'][:, :n_modes]
-            evals = f['evals'][:n_modes]
-
-            if 'mass' in f:
-                mass_indptr = f['mass/indptr'][()]
-                mass_indices = f['mass/indices'][()]
-                mass_data = f['mass/data'][()]
-                mass = csc_matrix((mass_data, mass_indices, mass_indptr))
+            if "solve_config" in f:
+                config_attrs = f["solve_config"].attrs
+                solve_config = {"_is_seed_generator": False}
+                solve_config["set_first_emode"] = bool(config_attrs["set_first_emode"])
+                solve_config["align_emodes"] = bool(config_attrs["align_emodes"])
+                solve_config["sigma"] = float(config_attrs["sigma"])
+                if "seed" in config_attrs:
+                    solve_config["seed"] = int(config_attrs["seed"])
+                if "v0" in f["solve_config"]:
+                    solve_config["v0"] = _read_nparray_from_h5(f, "solve_config/v0")
             else:
-                mass = None
+                solve_config = None
 
-            if 'stiffness' in f:
-                stiffness_indptr = f['stiffness/indptr'][()]
-                stiffness_indices = f['stiffness/indices'][()]
-                stiffness_data = f['stiffness/data'][()]
-                stiffness = csc_matrix((stiffness_data, stiffness_indices, stiffness_indptr))
+            if "n_modes" in f.attrs and "emodes" in f and (n_modes is None or n_modes != 0):
+                emodes = _read_nparray_from_h5(f, "emodes", (slice(None), slice(None, n_modes)))
+                evals = _read_nparray_from_h5(f, "evals", slice(None, n_modes))
+                n_modes = emodes.shape[1]
+            elif n_modes in (None, 0):
+                emodes = None
+                evals = None
+                n_modes = None
             else:
-                stiffness = None
+                raise ValueError(
+                    f"No modes were saved, but n_modes={n_modes} were requested. "
+                    "No modes can be loaded."
+                )
 
-        # init
+            mass = _read_csc_from_h5(f, "mass")
+            stiffness = _read_csc_from_h5(f, "stiffness")
+
         solver = cls(geometry)
         # manually set other things
         solver._mask = mask
         solver._n_verts = n_verts
+        solver.use_cholmod = use_cholmod
         solver._n_modes = n_modes
         solver._mass = mass
         solver._stiffness = stiffness
@@ -555,6 +609,7 @@ class EigenSolver(Solver):
         solver._hetero = hetero
         solver._emodes = emodes
         solver._evals = evals
+        solver._solve_config = solve_config
         return solver
         
     # 1. mode_counts is None or int -> Single Array 
@@ -563,7 +618,7 @@ class EigenSolver(Solver):
         self,
         data: NDArray[np.floating],
         *,
-        mode_counts: int | None = ...,
+        mode_counts: int | np.integer | None = ...,
         mode_ids: None = ...
     ) -> NDArray[np.floating]: ...
 
@@ -573,7 +628,7 @@ class EigenSolver(Solver):
         self,
         data: NDArray[np.floating],
         *,
-        mode_counts: _IntSequenceKind,
+        mode_counts: ModeCountInput,
         mode_ids: None = ...
     ) -> list[NDArray[np.floating]]: ...
 
@@ -584,7 +639,7 @@ class EigenSolver(Solver):
         data: NDArray[np.floating],
         *,
         mode_counts: None = ...,
-        mode_ids: _SeqSequenceKind
+        mode_ids: ModeIdInput
     ) -> list[NDArray[np.floating]]: ...
 
     def decompose(
@@ -593,8 +648,8 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating] | list[NDArray[np.floating]]:
         """
-        This is a wrapper for :func:`~neuromodes.basis.decompose`. Note that ``emodes``, ``mass``,
-        and ``checks`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.basis.decompose`. Note that ``emodes`` and
+        ``mass`` are passed automatically by the ``EigenSolver`` instance.
         """
         from neuromodes.basis import decompose as _decompose
     
@@ -602,26 +657,43 @@ class EigenSolver(Solver):
             data=data,
             emodes=self.emodes,
             mass=self.mass,
-            checks='maps',
             **kwargs
         )
     
     def reconstruct(
         self,
-        data: NDArray[np.floating],
+        coeffs: NDArray[np.floating],
         **kwargs
-    ) -> NDArray[np.floating]:
+    ) -> NDArray[np.floating] | list[NDArray[np.floating]]:
         """
-        This is a wrapper for :func:`~neuromodes.basis.reconstruct`. Note that ``emodes``, ``mass``,
-        and ``checks`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.basis.reconstruct`. Note that ``emodes`` and
+        ``mass`` are passed automatically by the ``EigenSolver`` instance.
         """
         from neuromodes.basis import reconstruct as _reconstruct
             
         return _reconstruct(
+            coeffs=coeffs,
+            emodes=self.emodes,
+            **kwargs
+        )
+    
+    def filter_spectrum(
+        self, 
+        data: NDArray[np.floating],
+        **kwargs
+    ) -> NDArray[np.floating]:
+        """
+        This is a wrapper for :func:`~neuromodes.basis.filter_spectrum`. Note that ``emodes``,
+        ``evals``, ``mass``, and ``checks`` are passed automatically by the ``EigenSolver``
+        instance.
+        """
+        from neuromodes.basis import filter_spectrum as _filter_spectrum
+
+        return _filter_spectrum(
             data=data,
             emodes=self.emodes,
+            evals=self.evals,
             mass=self.mass,
-            checks='maps',
             **kwargs
         )
     
@@ -632,8 +704,8 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating]:
         """
-        This is a wrapper for :func:`~neuromodes.basis.calc_recon_error`. Note that ``mass`` and
-        ``checks`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.basis.calc_recon_error`. Note that ``mass`` is
+        passed automatically by the ``EigenSolver`` instance.
         """
         from neuromodes.basis import calc_recon_error as _calc_recon_error
             
@@ -641,7 +713,6 @@ class EigenSolver(Solver):
             data=data,
             recon=recon,
             mass=self.mass,
-            checks='maps',
             **kwargs
         )
     
@@ -651,16 +722,15 @@ class EigenSolver(Solver):
     ) -> NDArray[np.floating]:
         """
         This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes``,
-        ``evals``, ``mass``, and ``checks`` are passed automatically by the ``EigenSolver``
-        instance.
+        ``evals``, and ``mass`` are passed automatically by the ``EigenSolver`` instance.
         """
         from neuromodes.network import compute_gem as _compute_gem
 
         return _compute_gem(
             emodes=self.emodes,
             evals=self.evals,
-            mass=self.mass,
-            checks=False,
+            mass=(None if 'weighted_pinv' in kwargs and kwargs['weighted_pinv'] is False
+                  else self.mass),  # TODO: test
             **kwargs
         )
     
@@ -670,8 +740,8 @@ class EigenSolver(Solver):
     ) -> NDArray[np.floating]:
         """
         This is a wrapper for :func:`~neuromodes.waves.sim_nft_waves`. Note that ``emodes``,
-        ``evals``, ``mass``, ``hetero``, and ``checks`` are passed automatically by the
-        ``EigenSolver`` instance.
+        ``evals``, ``mass``, and ``hetero`` are passed automatically by the ``EigenSolver``
+        instance.
         """
         from neuromodes.waves import sim_nft_waves as _sim_nft_waves
 
@@ -681,7 +751,6 @@ class EigenSolver(Solver):
             mass=self.mass,
             hetero=self.hetero,
             stiffness=self.stiffness,
-            checks='maps',
             **kwargs
         )
     
@@ -692,8 +761,8 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating]:
         """
-        This is a wrapper for :func:`~neuromodes.waves.balloon_model`. Note that ``emodes``,
-        ``mass``, and ``checks`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.waves.balloon_model`. Note that ``emodes`` and
+        ``mass`` are passed automatically by the ``EigenSolver`` instance.
         """
         from neuromodes.waves import balloon_model as _balloon_model
 
@@ -702,7 +771,6 @@ class EigenSolver(Solver):
             dt=dt,
             emodes=self.emodes,
             mass=self.mass,
-            checks='maps',
             **kwargs
         )
     
@@ -712,8 +780,8 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating]:
         """
-        This is a wrapper for :func:`~neuromodes.nulls.eigenstrap`. Note that `emodes`, `evals`,
-        `mass`, and `checks` are passed automatically by the `EigenSolver` instance.
+        This is a wrapper for :func:`~neuromodes.nulls.eigenstrap`. Note that `emodes`, `evals`, and
+        `mass` are passed automatically by the `EigenSolver` instance.
         """
         from neuromodes.nulls import eigenstrap as _eigenstrap
 
@@ -722,7 +790,6 @@ class EigenSolver(Solver):
             emodes=self.emodes,
             evals=self.evals,
             mass=self.mass,
-            checks='maps',
             **kwargs
         )
 
@@ -747,8 +814,7 @@ class EigenSolver(Solver):
         )
 
 def align_basis(
-    emodes: NDArray[np.floating],
-    checks: bool = True
+    emodes: NDArray[np.floating]
 ) -> NDArray[np.floating]:
     """
     Ensures that the first element of each basis vector is positive by flipping its sign if
@@ -760,17 +826,12 @@ def align_basis(
     emodes : array-like
         The basis vectors array of shape ``(n_verts, n_modes)``, where n_modes is the number of
         vectors.
-    checks : bool, optional
-        Whether to validate the shape and type of ``emodes``. Default is ``True``.
 
     Returns
     -------
     numpy.ndarray
         The aligned basis vectors array of shape ``(n_verts, n_modes)``.
-    """
-    # TODO: pass in emodes as emodes once EigenData implementation has been finalised
-    emodes = EigenData(data=emodes, checks=checks).data
-   
+    """   
     # Flip modes where the first element is negative
     return emodes * np.copysign(1, np.sign(emodes[0, :]))
 
@@ -778,8 +839,7 @@ def is_orthonormal_basis(
     emodes: NDArray[np.floating],
     mass: csc_matrix | None = None,
     atol: float = 1e-03,
-    rtol: float = 1e-05,
-    checks: _CheckKind = 'shape'
+    rtol: float = 1e-05
 ) -> bool:
     """
     Check if a basis set is orthonormal with respect to a mass matrix (i.e., ``emodes.T @ mass
@@ -798,8 +858,6 @@ def is_orthonormal_basis(
         Absolute tolerance for the orthonormality check. Default is ``1e-3``.
     rtol : float, optional
         Relative tolerance for the orthonormality check. Default is ``1e-5``.
-    checks : bool | str, optional
-        Whether to validate the shape and type of ``emodes`` and ``mass``. Default is ``True``.
 
     Returns
     -------
@@ -816,8 +874,8 @@ def is_orthonormal_basis(
     any calculated or provided eigenmodes.
     """
     # Format / validate arguments
-    ved = EigenData(emodes=emodes, mass=mass, checks=checks)
-    emodes, mass = ved.emodes, ved.mass
+    mass = _process_mass_matrix(mass, emodes.shape[0])
+    _check_n_verts(emodes=emodes, mass=mass)
 
     # Check Euclidean or mass-orthonormality
     prod = emodes.T @ emodes if mass is None else emodes.T @ (mass @ emodes)
@@ -989,157 +1047,3 @@ def _fem_tetra_hetero(
         i = np.column_stack((t1, t2, t3, t4)).reshape(-1)
         b = csc_matrix((local_b, (i, i)))
     return a, b
-
-_MISSING = object()  
-@dataclass(frozen=True, init=False)
-class EigenData:
-    emodes: NDArray[np.floating]
-    evals: NDArray[np.floating] 
-    mass: csc_matrix
-    stiffness: csc_matrix
-    hetero: NDArray[np.floating]
-    data: NDArray[np.floating]
-
-    def __init__(
-        self,
-        emodes: NDArray[np.floating] | None = _MISSING, # type: ignore[assignment]
-        evals: NDArray[np.floating] | None = _MISSING, # type: ignore[assignment] 
-        mass: csc_matrix | None = _MISSING, # type: ignore[assignment]
-        stiffness: csc_matrix | None = _MISSING, # type: ignore[assignment]
-        hetero: NDArray[np.floating] | None = _MISSING, # type: ignore[assignment]
-        data: NDArray[np.floating] | tuple[NDArray[np.floating]] | list[NDArray[np.floating]] | None = _MISSING, # type: ignore[assignment]
-        checks: _CheckKind = True
-    ):  # TODO: add mask?
-        # TODO: refactor to use helper functions
-
-        # Local helper to bypass 'frozen' restriction during initialization
-        def _set(name, val):
-            object.__setattr__(self, name, val)
-
-        check_shape = checks is True or checks == 'shape' or checks == 'maps' # need to get first dim when checking maps
-        check_maps = checks is True or checks == 'maps'
-        check_ortho = checks is True or checks == 'ortho'
-        check_evals = checks is True or checks == 'evals'
-
-        all_inputs = []
-
-        # Cast types and check shapes
-        if emodes is not _MISSING:
-            all_inputs.append('emodes')
-            if emodes is not None:
-                emodes = np.asarray_chkfinite(emodes)
-                if check_shape:
-                    if emodes.ndim != 2: 
-                        raise ValueError("emodes must be a 2D array.")
-                    if emodes.shape[0] <= emodes.shape[1]:
-                        raise ValueError("emodes must have shape (n_verts, n_modes), where n_verts "
-                                         "> n_modes.")
-            _set('emodes', emodes)
-
-        if evals is not _MISSING:
-            if evals is not None:
-                evals = np.asarray_chkfinite(evals)
-                if check_shape and emodes is not None and evals.shape != (emodes.shape[1],):
-                    raise ValueError(f"evals must have shape (n_modes,) = ({emodes.shape[1]},).")
-                if check_evals:
-                    if (evals[1:] <= 0).any():
-                        warn("Non-positive eigenvalues detected (beyond first eigenvalue). This "
-                             "may indicate an issue with the computation.")
-                    # Allow first eval to be slightly negative due to precision error
-                    if np.abs(evals[0]) > 1e-6:
-                        warn("The first eigenvalue is expected to be close to zero, received "
-                             f"{evals[0]}.")
-            _set('evals', evals)
-
-        # TODO : add lump input and parameter (confirm that mass is diagonal if lump=True)
-        if mass is not _MISSING:
-            all_inputs.append('mass')
-            if (
-                mass is not None 
-                and check_shape 
-                and (mass.ndim != 2 or mass.shape[0] != mass.shape[1])
-            ):
-                raise ValueError("mass must be a square matrix.")
-            _set('mass', mass)
-
-        if stiffness is not _MISSING:
-            all_inputs.append('stiffness')
-            if (
-                stiffness is not None 
-                and check_shape 
-                and (stiffness.ndim != 2 or stiffness.shape[0] != stiffness.shape[1])
-            ):
-                raise ValueError("stiffness must be a square matrix.")
-            _set('stiffness', stiffness)
-
-        # TODO: consider removing, data can just accept a list of arrays instead
-        if hetero is not _MISSING:
-            all_inputs.append('hetero')
-            if hetero is not None:
-                hetero = np.asarray_chkfinite(hetero)
-                if check_shape and hetero.ndim != 1:
-                    raise ValueError("hetero must have shape (n_verts,).")
-            _set('hetero', hetero)
-
-        n_verts = None
-        # Check first dimension of each map at the same time (after self.name is set)
-        if check_shape:
-            for name in all_inputs:
-                val = getattr(self, name)
-                if val is None or val is _MISSING:
-                    continue
-                
-                first_dim = val.shape[0] # Sparse matrices and NDArrays both have .shape
-
-                if n_verts is None:
-                    # Establish the ground truth from the first available data source
-                    n_verts = first_dim
-                elif first_dim != n_verts:
-                    raise ValueError(
-                        f"Dimension mismatch in '{name}': "
-                        f"expected first dimension {n_verts}, but got {first_dim}."
-                    )
-            
-        if data is not _MISSING:
-            if check_maps: # if check_maps is True, always check the shape
-                # Convert single data array to iterable for consistent processing
-                if not isinstance(data, (tuple, list)):
-                    data = [data]
-                
-                # check shape and for NaN/Inf values in each data array
-                data_proc = []
-                for d in data:
-                    if d is not None:
-                        d = np.asarray(d)
-                        if np.isnan(d).any(): 
-                            warn("NaN values detected in data, which may cause issues with computations.")
-                        if np.isinf(d).any():
-                            warn("Inf values detected in data, which may cause issues with computations.")
-                        if n_verts is None:
-                            n_verts = d.shape[0]  # Establish the ground truth if not set
-                        elif n_verts != d.shape[0]:
-                            raise ValueError(f"data must have first dimension n_verts = {n_verts} to "
-                                            "match the other arguments.")
-                    data_proc.append(d)
-                
-                # Convert to tuple if needed
-                data = tuple(data_proc) if len(data_proc) > 1 else data_proc[0]
-                    
-            _set('data', data)
-
-        # Check mass-orthonormality
-        if check_ortho and emodes is not _MISSING and emodes is not None:
-            m = mass if mass is not _MISSING else None
-            if not is_orthonormal_basis(emodes, m, checks=False):
-                err_str = "in Euclidean space" if m is None else "with the provided mass matrix"
-                raise ValueError(
-                    f"The columns of emodes do not form an orthonormal basis set {err_str}. Either "
-                    "provide a suitable mass matrix such that emodes.T @ mass @ emodes = I, use "
-                    "the 'regress' method for decomposition, or set checks=False."
-                )
-
-    def __getattribute__(self, name: str) -> Any:
-        val = super().__getattribute__(name)
-        if val is _MISSING:
-            raise AttributeError(f"'{name}' was not provided to this EigenData instance.")
-        return val
