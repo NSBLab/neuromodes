@@ -15,7 +15,8 @@ def solver():
     randmap = np.random.default_rng(0).standard_normal(size=medmask.sum())
     solver = EigenSolver(surf, mask=medmask)
     hetero = sigmoid_rescale(zscorew(randmap, solver.mass), steepness=0.5, upper=2.0)
-    return solver.solve(n_modes=10, hetero=hetero)
+    solver.hetero = hetero
+    return solver.solve(n_modes=10)
 
 class TestIdentity: 
     @pytest.mark.parametrize("method", ['project', 'regress'])
@@ -237,7 +238,7 @@ class TestInvalid:
     ])
 def test_filters(solver, method, data_shape, transfer_function):
     # Generate random maps
-    weights = np.random.default_rng().standard_normal((solver.n_modes,) + data_shape)
+    weights = np.random.default_rng(0).standard_normal((solver.n_modes,) + data_shape)
 
     filtered_evals = transfer_function(solver.evals)
     if filtered_evals.ndim == 1:
