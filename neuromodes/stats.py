@@ -16,6 +16,7 @@ from scipy.spatial.distance import squareform as scipy_squareform
 
 from neuromodes.validation import (
     _check_n_verts,
+    _is_symmetric,
     _process_area_vector,
     _process_mass_matrix,
     _process_parcellation_matrix,
@@ -673,15 +674,14 @@ def lstsqw(
         data_b = data_b[:, None]
 
     # scale data by transposed Cholesky-like factor of mass matrix (concatenate for efficiency)
-    FT_a, FT_b = np.split(
-        _CholeskyFactor(mass).multiply(np.concatenate([data_a, data_b], axis=1), transpose=True),
-        [data_a.shape[1]],
-        axis=1
-        )
+    chol = _CholeskyFactor(mass)
+    FT_a = chol.multiply(data_a, transpose=True)
+    FT_b = chol.multiply(data_b, transpose=True)
 
     # Get results from standard least squares solver
     return np.linalg.lstsq(FT_a, FT_b, rcond=rcond)
 
+# Separate function so that we don't have to output residuals/rank/s-values
 def _lstsqw_sparse(
     data_a: spmatrix,
     data_b: NDArray[np.floating],
@@ -716,12 +716,17 @@ def _lstsqw_sparse(
     if data_b.ndim == 1:
         data_b = data_b[:, None]
 
-    # Set up square system for splu()
+    # Optimise splu for symmetry
+    sym_args = ('MMD_AT_PLUS_A', 0.0, None, None, {'SymmetricMode': True})
+
     if data_a.shape[0] == data_a.shape[1]:
         # square system, use mass and LU decomposition directly to preserve conditioning
         chol = _CholeskyFactor(mass)
         lhs = chol.multiply(data_a, transpose=True)
         rhs = chol.multiply(data_b, transpose=True)
+
+        if not _is_symmetric(lhs):
+            sym_args = ()
     else:
         # rectangular system cannot be handled by splu(), so use normal equations. this squares the
         # condition number but seems fine for sparse overdetermined systems.
@@ -729,13 +734,7 @@ def _lstsqw_sparse(
         lhs = data_aT_mass @ data_a
         rhs = data_aT_mass @ data_b
 
-    return splu(
-        lhs.tocsc(),
-        # optimise for symmetry
-        permc_spec='MMD_AT_PLUS_A',
-        diag_pivot_thresh=0,
-        options={'SymmetricMode': True}
-        ).solve(rhs)
+    return splu(lhs.tocsc(), *sym_args).solve(rhs)
 
 def parcellate(
     data: csc_matrix | NDArray[np.floating],

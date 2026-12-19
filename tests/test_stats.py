@@ -812,13 +812,46 @@ def test_lstsqw_consistent_mass(solver):
     assert not np.allclose(coeffs, coeffs_lumped, atol=1e-3), \
         "lstsqw() with lumped mass should produce different coefficients than consistent mass."
 
-def test_lstsqw_sparse(solver):
+def test_lstsqw_sparse_normal_eqs(solver):
     rng = np.random.default_rng(0)
-    basis = rng.standard_normal((solver.n_verts, 3))
+    basis = sparse.random(solver.n_verts, 3, density=0.01, random_state=rng, format='csc')
     targets = rng.standard_normal((solver.n_verts, 5))
 
-    dense_result = lstsqw(basis, targets, mass=solver.mass)[0]
-    sparse_result = _lstsqw_sparse(sparse.csc_matrix(basis), targets, mass=solver.mass)
+    dense_result = lstsqw(basis.toarray(), targets, mass=solver.mass)[0]
+    sparse_result = _lstsqw_sparse(basis, targets, mass=solver.mass)
+
+    for dense_value, sparse_value in zip(dense_result, sparse_result):
+        assert np.allclose(dense_value, sparse_value)
+
+def test_lstsqw_sparse_square(random_2d):
+    _, Y, _, spd = random_2d
+    rng = np.random.default_rng(0)
+    n_verts = Y.shape[0]
+    sparsity = 0.1
+    matrix = sparse.random(
+        n_verts, n_verts, density=sparsity, data_rvs=rng.random,
+        format='csc'
+    )
+
+    dense_result = lstsqw(matrix.toarray(), Y, mass=spd)[0]
+    sparse_result = _lstsqw_sparse(matrix, Y, mass=spd)
+
+    for dense_value, sparse_value in zip(dense_result, sparse_result):
+        assert np.allclose(dense_value, sparse_value)
+
+def test_lstsqw_sparse_symmetric(random_2d):
+    _, Y, _, spd = random_2d
+    rng = np.random.default_rng(0)
+    n_verts = Y.shape[0]
+    sparsity = 0.1
+    upper = sparse.random(
+        n_verts, n_verts, density=sparsity / 2, data_rvs=rng.random,
+        format='csc'
+    )
+    matrix = upper + upper.T
+
+    dense_result = lstsqw(matrix.toarray(), Y, mass=spd)[0]
+    sparse_result = _lstsqw_sparse(matrix, Y, mass=spd)
 
     for dense_value, sparse_value in zip(dense_result, sparse_result):
         assert np.allclose(dense_value, sparse_value)
