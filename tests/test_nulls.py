@@ -102,6 +102,38 @@ def test_non_square_modes(test_data):
         nulls = non_square_solver.eigenstrap(test_data, n_nulls=n_nulls, residual='add')
     
     assert nulls.shape == (non_square_solver.n_verts, n_nulls)
+
+@pytest.mark.parametrize("rotation_method", ['scipy', 'qr'])
+def test_rotation_options(solver, test_data, rotation_method):
+    """Test rotation_method parameter works without errors"""
+    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, rotation_method=rotation_method)
+    assert nulls.shape == (solver.n_verts, n_nulls)
+    assert np.isfinite(nulls).all(), \
+        f"Nulls contain non-finite values for rotation_method={rotation_method}"
+
+@pytest.mark.parametrize("randomize", [True, False])
+def test_randomize_options(solver, test_data, randomize):
+    """Test randomize parameter works without errors"""
+    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, randomize=randomize)
+    assert nulls.shape == (solver.n_verts, n_nulls)
+    assert np.isfinite(nulls).all(), \
+        f"Nulls contain non-finite values for randomize={randomize}"
+
+@pytest.mark.parametrize("residual", ['add', 'permute', None])
+def test_residual_options(solver, test_data, residual):
+    """Test different residual methods run without errors"""
+    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, residual=residual)
+    assert nulls.shape == (solver.n_verts, n_nulls)
+    assert np.isfinite(nulls).all(), \
+        f"Nulls contain non-finite values for residual method '{residual}'"
+    
+@pytest.mark.parametrize("decomp_method", ['regress', 'project'])
+def test_decomp_options(solver, test_data, decomp_method):
+    """Test different decomp methods run without errors"""
+    nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, decomp_method=decomp_method)
+    assert nulls.shape == (solver.n_verts, n_nulls)
+    assert np.isfinite(nulls).all(), \
+        f"Nulls contain non-finite values for decomp method '{decomp_method}'"
     
 # Test more properties of output nulls (more akin to correctness)
 def test_internull_corrs(test_data, solver):
@@ -109,7 +141,7 @@ def test_internull_corrs(test_data, solver):
     nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, residual=None)
     null_corrs = 1 - pdistw(nulls, mass=solver.mass, metric='correlation')
     np.testing.assert_allclose(null_corrs.mean(), 0, atol=0.01)
-
+    
 def test_residual_none(solver, test_data):
     """Nulls should not have any residual added when residual=None"""
     nulls = solver.eigenstrap(test_data, n_nulls=n_nulls, residual=None)

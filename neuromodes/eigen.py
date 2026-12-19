@@ -700,8 +700,8 @@ class EigenSolver(Solver):
         **kwargs
     ) -> NDArray[np.floating]:
         """
-        This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes`` and
-        ``evals`` are passed automatically by the ``EigenSolver`` instance.
+        This is a wrapper for :func:`~neuromodes.network.compute_gem`. Note that ``emodes``,
+        ``evals``, and ``mass`` are passed automatically by the ``EigenSolver`` instance.
         """
         from neuromodes.network import compute_gem as _compute_gem
 

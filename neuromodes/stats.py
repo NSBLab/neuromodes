@@ -733,14 +733,17 @@ def parcellate(
     mass : array-like
         The mass matrix, of shape ``(n_verts, n_verts)``.
     method : {'mean', 'sum'}, optional
-        The method for aggregating vertex values within each parcel. If ``'mean'``, the function
-        computes the area-weighted mean of each parcel. If ``'sum'``, the function computes the
-        area-weighted sum of each parcel. Default is ``'mean'``.
+        The method for aggregating vertex values within each parcel. If 'mean', the function
+        computes the area-weighted mean of each parcel. If 'sum', the function computes the
+        area-weighted sum of each parcel. Default is 'mean'.
+    checks : bool, optional
+        If True, the function will perform input validation and formatting. Default is True.
 
     Returns
     -------
     np.ndarray
         The parcellated spatial maps, of shape ``(n_parcels, n_maps)``.
+    TODO consider also returning the parcellation matrix
 
     Raises
     ------
