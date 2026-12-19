@@ -411,10 +411,10 @@ def test_reading_writing_h5_solve_config(solver, tmp_path):
     sigma = 1
     seed = 2400
     v0 = np.random.default_rng(seed).standard_normal(size=solver.n_verts)
-    set_emode1 = False
+    set_first_emode = False
     align_emodes = False
 
-    solver.solve(2, sigma=sigma, seed=seed, v0=v0, set_emode1=set_emode1, align_emodes=align_emodes)
+    solver.solve(2, sigma=sigma, seed=seed, v0=v0, set_first_emode=set_first_emode, align_emodes=align_emodes)
     solver.write_h5(h5_path)
     solver.solve(16, seed=0)
 
@@ -424,18 +424,19 @@ def test_reading_writing_h5_solve_config(solver, tmp_path):
     assert solver2._solve_config["seed"] == seed, \
         "Seed value read from HDF5 does not match the saved value."
     np.testing.assert_allclose(solver2._solve_config["v0"], v0, err_msg="v0 values do not match.")
-    assert solver2._solve_config["set_emode1"] == set_emode1, \
-        "set_emode1 value read from HDF5 does not match the saved value."
+    assert solver2._solve_config["set_first_emode"] == set_first_emode, \
+        "set_first_emode value read from HDF5 does not match the saved value."
     assert solver2._solve_config["align_emodes"] == align_emodes, \
         "align_emodes value read from HDF5 does not match the saved value."
 
 def test_unaligned_modes(solver, surf_medmask):
-    solver.solve(16, align_emodes=True)
+    seed = 0
+    solver.solve(16, align_emodes=True, seed=seed)
     emodes = solver.emodes
     surf, medmask = surf_medmask
     unalign_solver = EigenSolver(surf, mask=medmask)
     unalign_solver.hetero = solver.hetero
-    emodes_unalign = unalign_solver.solve(solver.n_modes, align_emodes=False).emodes
+    emodes_unalign = unalign_solver.solve(solver.n_modes, align_emodes=False, seed=seed).emodes
     
     assert not np.all(emodes_unalign[0, :] >= 0), \
         'Unaligned first vertex should have both positive and negative values.'

@@ -238,7 +238,7 @@ class TestInvalid:
     ])
 def test_filters(solver, method, data_shape, transfer_function):
     # Generate random maps
-    weights = np.random.default_rng().standard_normal((solver.n_modes,) + data_shape)
+    weights = np.random.default_rng(0).standard_normal((solver.n_modes,) + data_shape)
 
     filtered_evals = transfer_function(solver.evals)
     if filtered_evals.ndim == 1:
